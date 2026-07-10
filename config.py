@@ -25,3 +25,9 @@ MAX_ITERATIONS = 5  # protects flash write endurance
 # --- Paths ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 SKETCH_DIR = os.path.join(PROJECT_ROOT, "sketch")
+
+# --- Hook state files (written/read by hooks.py + mode_confirm.py; not for manual editing) ---
+ITERATION_FILE = os.path.join(PROJECT_ROOT, ".iteration_count")
+MODE_FLASH_MARKER = os.path.join(PROJECT_ROOT, ".mode_flash_confirmed")
+MODE_RUN_MARKER = os.path.join(PROJECT_ROOT, ".mode_run_confirmed")
+SERIAL_LOCK = os.path.join(PROJECT_ROOT, ".serial_lock")

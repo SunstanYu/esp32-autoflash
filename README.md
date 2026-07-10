@@ -6,8 +6,8 @@ Claude Agent SDK 驱动的 ESP32 固件自动化调试闭环：编译 → 烧录
 
 ## 路线图
 
-- [x] **阶段 1**（本次）：`config.py` + `read_serial.py` + `board_utils.py` — 不带 agent，跑通「检测 COM → 编译 → 烧录 → 限时读日志」四件事
-- [ ] 阶段 2：`hooks.py` + `test_spec.md` + `system_prompt.md` — 判定规则与安全护栏
+- [x] 阶段 1：`config.py` + `read_serial.py` + `board_utils.py` — 不带 agent，跑通「检测 COM → 编译 → 烧录 → 限时读日志」四件事
+- [x] **阶段 2**（本次）：`hooks.py` + `test_spec.md` + `system_prompt.md` — 判定规则与安全护栏
 - [ ] 阶段 3：`agent.py` 串起闭环，端到端跑通
 - [ ] 阶段 4：用真实 sketch 调 PASS 条件，压测迭代收敛
 
@@ -60,6 +60,33 @@ python phase1_verify.py
 | [interaction.py](interaction.py) | 烧录/运行模式切换的人工确认点（阶段 3 会换成 `AskUserQuestion`） |
 | [sketch/sketch.ino](sketch/sketch.ino) | 阶段 1 用的最小测试 sketch（启动打印 `BOOT_OK`，之后每秒打印 `alive`） |
 
+## 阶段 2：范围与设计
+
+`hooks.py` 实现的是**能不能跑**的护栏，`test_spec.md` 是**跑完了算不算过**的判定规则；两者分开，agent 判断对错用 test_spec.md，但无法绕过 hooks.py 的硬限制。阶段 3 接入 `ClaudeAgentOptions(hooks=hooks.build_hook_matchers())` 后即可生效，无需改动本文件。
+
+### hooks.py 的四道护栏
+
+| 护栏 | 机制 |
+|---|---|
+| 迭代硬上限 | `.iteration_count` 计数，达到 `config.MAX_ITERATIONS`（5）拦截 upload |
+| Bash 命令白名单 | 只放行 `arduino-cli` / `python read_serial.py` / `python mode_confirm.py` / 基本文件查看命令 |
+| 判定文件只读 | 拦截 Edit/Write 修改 `test_spec.md` / `agent.py` / `hooks.py` / `config.py` |
+| 烧录/运行模式人工确认 | upload 前必须存在 `.mode_flash_confirmed`，read_serial 前必须存在 `.mode_run_confirmed`；两个标记都是一次性的（用完即删），意味着**每一轮**烧录、每一轮读串口都必须重新经过 AskUserQuestion 确认，不能只在第一轮问一次 |
+| 串口互斥 | `.serial_lock`：PreToolUse 里对 upload/read_serial 加锁，PostToolUse 里释放，防止并发占用同一 COM 口 |
+
+标记文件由 [mode_confirm.py](mode_confirm.py) 写入 —— agent 问完 `AskUserQuestion` 拿到用户"已切换完成"的答复后，运行 `python mode_confirm.py flash`（或 `run`）来打开对应的门。system_prompt.md 里写明了这个顺序。
+
+已用一个 mock 版 `claude_agent_sdk`（本地未装真实包）跑过 `hooks.py` 全部 15 个分支的离线单测：白名单拦截、模式标记门禁与消耗、迭代计数递增与封顶、串口锁的加锁/并发拦截/释放、保护文件拦截，均通过。真实 `claude_agent_sdk` 包需要在阶段 3 接入 `agent.py` 时装上验证一遍类型是否完全一致。
+
+### 文件说明（新增）
+
+| 文件 | 作用 |
+|---|---|
+| [hooks.py](hooks.py) | PreToolUse/PostToolUse 护栏实现，`build_hook_matchers()` 供 `agent.py` 直接传给 `ClaudeAgentOptions(hooks=...)` |
+| [mode_confirm.py](mode_confirm.py) | agent 在拿到用户确认后运行，写入一次性的模式切换标记文件 |
+| [test_spec.md](test_spec.md) | PASS / 可自动修复 / 必须问用户 的判定规则（agent 只读） |
+| [system_prompt.md](system_prompt.md) | 阶段 3 会直接喂给 `ClaudeAgentOptions(system_prompt=...)` 的完整闭环指令 |
+
 ## 关键决策
 
 | 项 | 决定 |
@@ -69,5 +96,7 @@ python phase1_verify.py
 | COM 口 | 运行时自动检测，检测不到则问用户 |
 | 波特率 | 115200 |
 | 串口读取时长 | 10 秒 |
-| 迭代上限 | 5 轮（保护 flash 擦写寿命） |
-| 烧录/运行模式切换 | 板子无自动复位电路，需手动按键；每次切换都要人工确认后才能继续（阶段 1 用 `input()`，阶段 3 换 `AskUserQuestion`） |
+| 迭代上限 | 5 轮（保护 flash 擦写寿命），由 `hooks.py` 强制 |
+| 烧录/运行模式切换 | 板子无自动复位电路，需手动按键；每次切换都要人工确认后才能继续（阶段 1 用 `input()`，阶段 2 起 hooks.py 用一次性标记文件强制门禁，阶段 3 换成 `AskUserQuestion`） |
+| Bash 命令白名单 | 只放行 arduino-cli / read_serial.py / mode_confirm.py / 基本文件查看命令，`hooks.py` 强制 |
+| 判定文件只读 | `test_spec.md` / `agent.py` / `hooks.py` / `config.py` 禁止 agent 通过 Edit/Write 修改 |
