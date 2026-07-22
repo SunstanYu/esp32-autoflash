@@ -5,11 +5,16 @@ Every guard here is enforced from the tool call's own content -- state files
 and command whitelisting -- not the agent's self-reported judgment about
 whether it's safe to proceed. See test_spec.md for the separate PASS/fail
 judgment rules; this file only decides what the agent is allowed to *run*.
+
+Hook callback signature and HookMatcher/HookJSONOutput shapes follow the real
+claude_agent_sdk API (verified against the SDK source + examples/hooks.py),
+not the dataclass-style HookContext/HookResult used in an earlier draft of
+this file, which doesn't exist in the actual package.
 """
 
 import os
 
-from claude_agent_sdk import HookContext, HookMatcher, HookResult
+from claude_agent_sdk import HookMatcher
 
 import config
 
@@ -38,6 +43,10 @@ def _is_serial_touching_command(command):
     return _is_upload_command(command) or _is_read_serial_command(command)
 
 
+def _is_mode_confirm_command(command):
+    return command.startswith("python mode_confirm.py")
+
+
 def _read_iteration_count():
     if not os.path.exists(config.ITERATION_FILE):
         return 0
@@ -50,91 +59,104 @@ def _write_iteration_count(n):
         f.write(str(n))
 
 
-async def guard_bash(context: HookContext) -> HookResult:
-    command = (context.tool_input or {}).get("command", "").strip()
+def _deny(reason):
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": reason,
+        },
+    }
+
+
+def _allow():
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "allow",
+        },
+    }
+
+
+async def guard_bash(input_data, tool_use_id, context):
+    """PreToolUse hook for the Bash tool: whitelist, mode gates, iteration cap, lock.
+
+    `mode_confirm.py` calls are deliberately left undecided (return {}) instead
+    of explicitly allowed: an explicit "allow" here would skip agent.py's
+    can_use_tool callback entirely, and that callback is what actually blocks
+    on real terminal input() to get a live human confirmation before a flash
+    or run mode switch. Every other command gets an explicit allow/deny so it
+    never falls through to that (comparatively expensive, interactive) path.
+    """
+    command = (input_data.get("tool_input") or {}).get("command", "").strip()
 
     if not _command_allowed(command):
-        return HookResult(
-            behavior="block",
-            message=(
-                f"命令不在白名单内，已拦截：{command!r}。"
-                "只允许 arduino-cli / python read_serial.py / python mode_confirm.py / 基本文件查看命令。"
-            ),
+        return _deny(
+            f"命令不在白名单内，已拦截：{command!r}。"
+            "只允许 arduino-cli / python read_serial.py / python mode_confirm.py / 基本文件查看命令。"
         )
 
+    if _is_mode_confirm_command(command):
+        return {}
+
     if _is_serial_touching_command(command) and os.path.exists(config.SERIAL_LOCK):
-        return HookResult(
-            behavior="block",
-            message="上一次烧录/读串口操作还没结束，不能并发占用同一 COM 口，请等它完成后再试。",
-        )
+        return _deny("上一次烧录/读串口操作还没结束，不能并发占用同一 COM 口，请等它完成后再试。")
 
     if _is_upload_command(command):
         count = _read_iteration_count()
         if count >= config.MAX_ITERATIONS:
-            return HookResult(
-                behavior="block",
-                message=(
-                    f"已达迭代上限 {config.MAX_ITERATIONS} 轮，为保护 flash 擦写寿命拦截本次烧录。"
-                    "请用 AskUserQuestion 问用户如何继续。"
-                ),
+            return _deny(
+                f"已达迭代上限 {config.MAX_ITERATIONS} 轮，为保护 flash 擦写寿命拦截本次烧录。"
+                "请用 AskUserQuestion 问用户如何继续。"
             )
         if not os.path.exists(config.MODE_FLASH_MARKER):
-            return HookResult(
-                behavior="block",
-                message=(
-                    "烧录前必须先用 AskUserQuestion 问用户是否已切换到烧录模式（按住 BOOT/IO0）。"
-                    "用户确认后运行 `python mode_confirm.py flash`，再重试这次 upload。"
-                ),
+            return _deny(
+                "烧录前必须先确认已切换到烧录模式：调用 AskUserQuestion 问用户（按住 BOOT/IO0），"
+                "用户确认后运行 `python mode_confirm.py flash`，再重试这次 upload。"
             )
         os.remove(config.MODE_FLASH_MARKER)
         _write_iteration_count(count + 1)
         open(config.SERIAL_LOCK, "w").close()
-        return HookResult(behavior="continue")
+        return _allow()
 
     if _is_read_serial_command(command):
         if not os.path.exists(config.MODE_RUN_MARKER):
-            return HookResult(
-                behavior="block",
-                message=(
-                    "读串口前必须先用 AskUserQuestion 问用户是否已切换回运行模式（按 RESET/EN）。"
-                    "用户确认后运行 `python mode_confirm.py run`，再重试这次 read_serial.py。"
-                ),
+            return _deny(
+                "读串口前必须先确认已切换回运行模式：调用 AskUserQuestion 问用户（按 RESET/EN），"
+                "用户确认后运行 `python mode_confirm.py run`，再重试这次 read_serial.py。"
             )
         os.remove(config.MODE_RUN_MARKER)
         open(config.SERIAL_LOCK, "w").close()
-        return HookResult(behavior="continue")
+        return _allow()
 
-    return HookResult(behavior="continue")
+    return _allow()
 
 
-async def release_serial_lock(context: HookContext) -> HookResult:
+async def release_serial_lock(input_data, tool_use_id, context):
     """PostToolUse: always release the mutex once a serial-touching Bash call finishes."""
-    command = (context.tool_input or {}).get("command", "").strip()
+    command = (input_data.get("tool_input") or {}).get("command", "").strip()
     if _is_serial_touching_command(command) and os.path.exists(config.SERIAL_LOCK):
         os.remove(config.SERIAL_LOCK)
-    return HookResult(behavior="continue")
+    return {}
 
 
-async def guard_protected_files(context: HookContext) -> HookResult:
-    file_path = (context.tool_input or {}).get("file_path", "")
+async def guard_protected_files(input_data, tool_use_id, context):
+    """PreToolUse hook for Edit/Write: block edits to the judgment/guardrail files."""
+    file_path = (input_data.get("tool_input") or {}).get("file_path", "")
     basename = os.path.basename(file_path)
     if basename in PROTECTED_FILES:
-        return HookResult(
-            behavior="block",
-            message=f"{basename} 是判定规则/护栏文件，禁止 agent 修改。",
-        )
-    return HookResult(behavior="continue")
+        return _deny(f"{basename} 是判定规则/护栏文件，禁止 agent 修改。")
+    return _allow()
 
 
 def build_hook_matchers():
     """HookMatcher config for ClaudeAgentOptions(hooks=build_hook_matchers())."""
     return {
         "PreToolUse": [
-            HookMatcher(event="PreToolUse", handler=guard_bash, match_tool="Bash"),
-            HookMatcher(event="PreToolUse", handler=guard_protected_files, match_tool="Edit"),
-            HookMatcher(event="PreToolUse", handler=guard_protected_files, match_tool="Write"),
+            HookMatcher(matcher="Bash", hooks=[guard_bash]),
+            HookMatcher(matcher="Edit|Write", hooks=[guard_protected_files]),
         ],
         "PostToolUse": [
-            HookMatcher(event="PostToolUse", handler=release_serial_lock, match_tool="Bash"),
+            HookMatcher(matcher="Bash", hooks=[release_serial_lock]),
         ],
     }

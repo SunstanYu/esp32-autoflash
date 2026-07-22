@@ -22,6 +22,9 @@ COM_PORT = None
 # --- Loop safety (used by later phases) ---
 MAX_ITERATIONS = 5  # protects flash write endurance
 
+# --- Agent (Phase 3) ---
+AGENT_MODEL = "sonnet"  # model alias; claude_agent_sdk resolves it via the CLI
+
 # --- Paths ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 SKETCH_DIR = os.path.join(PROJECT_ROOT, "sketch")
