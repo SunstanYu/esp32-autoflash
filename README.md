@@ -118,9 +118,9 @@ python phase1_verify.py
 5. `agent.confirm_mode_switch` 单独测了四种情况（flash 确认、run 确认、非法命令、非法工具），`input()` 确实被正确调用、返回值类型正确
 
 **没有验证、需要你在真机上确认的**：
-- 真正跑一次 `query()` 端到端（这台机器没有真实 ESP32/arduino-cli，也不打算花你的真实 API 额度在无意义的空转上）
-- `AskUserQuestion` 在这种无终端子进程模式下到底会不会正常触发——如果不会，流程也不会卡死或出错（`can_use_tool` 兜底了），但对话体验可能会缺一句"确认中"的提示
-- Windows 上 `python mode_confirm.py flash` 这类命令字符串匹配是否会因为路径分隔符/引号风格而跟 Mac/Linux 不一致（`_command_allowed`/`_is_mode_confirm_command` 都是简单的字符串前缀匹配，没在 Windows 上跑过）
+- 2026-07-22 已在 Windows + ESP32-S3 + COM12 上完成一次真实端到端测试，编译、烧录、复位、串口采集与判定均通过；详见 [E2E_TEST_REPORT_2026-07-22.md](E2E_TEST_REPORT_2026-07-22.md)。
+- 已确认 `AskUserQuestion` 在当前无头 SDK/CLI 管道中不能形成可恢复的双向用户交互；`can_use_tool` 的 `input()` 模式门禁有效，但故障决策仍需改为持久 `ClaudeSDKClient` 会话或本地交互工具。
+- Windows 上 `python mode_confirm.py flash` 命令匹配及真实终端 `input()` 已验证可用。
 
 ## 关键决策
 
@@ -129,7 +129,7 @@ python phase1_verify.py
 | 认证 | `ANTHROPIC_API_KEY`（或已登录的 `claude` CLI 会话） |
 | 模型 | `sonnet`（别名，`config.AGENT_MODEL`；崩溃栈分析要不要自动升 Opus 目前还没做，先按需要手动改这个值） |
 | 板子 FQBN | `esp32:esp32:esp32s3` |
-| COM 口 | 运行时自动检测，检测不到则问用户 |
+| COM 口 | 默认运行时自动检测；无法识别的 USB-UART 设备可通过 `ESP32_COM_PORT` 指定，例如 PowerShell 中执行 `$env:ESP32_COM_PORT = "COM12"` |
 | 波特率 | 115200 |
 | 串口读取时长 | 10 秒 |
 | 迭代上限 | 5 轮（保护 flash 擦写寿命），由 `hooks.py` 强制 |

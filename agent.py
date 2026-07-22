@@ -112,11 +112,19 @@ def _print_message(message):
         print(f"\n--- 会话{status}：{message.num_turns} 轮，耗时 {message.duration_ms}ms ---")
 
 
+async def _prompt_stream(prompt):
+    """Yield a streaming-mode prompt required by can_use_tool callbacks."""
+    yield {
+        "type": "user",
+        "message": {"role": "user", "content": prompt},
+    }
+
+
 async def main():
     options = build_options()
     prompt = "开始新一轮 ESP32 固件调试闭环：按 system_prompt.md 的流程走，从编译开始。"
 
-    async for message in query(prompt=prompt, options=options):
+    async for message in query(prompt=_prompt_stream(prompt), options=options):
         _print_message(message)
 
 
