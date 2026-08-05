@@ -3,27 +3,28 @@
 Compile -> confirm flash mode -> upload -> confirm run mode -> read serial ->
 judge against test_spec.md -> repeat or stop, per system_prompt.md.
 
-Two layers of safety, doing different jobs:
+Two layers of human-in-the-loop, doing different jobs:
 
-- hooks.py (PreToolUse/PostToolUse) is stateless and fast: command whitelist,
-  protected-file guard, iteration cap, serial mutex. It explicitly
-  allow/deny's every Bash and Edit/Write call *except* `mode_confirm.py`
-  invocations, which it deliberately leaves undecided.
-- can_use_tool (below) is where that undecided case lands. It's the one
-  place we've *verified* (against the SDK's own examples/tool_permission_
-  callback.py) that a plain blocking input() reaches the real terminal this
-  script runs in. So it's the actual enforcement point for "a human really
-  did flip the board's mode switch" -- not a hope that the model remembered
-  to call AskUserQuestion first.
+- can_use_tool (confirm_mode_switch) gates a single tool call *within* a
+  turn: hooks.py leaves `mode_confirm.py` calls undecided so they fall
+  through here, and this blocks on a real terminal input() before letting
+  them run. Verified against examples/tool_permission_callback.py -- this
+  runs in agent.py's own process, not the CLI subprocess, so it can
+  actually reach your terminal. The turn keeps going once you confirm.
 
-Why not rely on AskUserQuestion alone: this board is driven by the CLI as a
-subprocess with stdin/stdout as plain pipes (no TTY), and nothing in the
-claude-agent-sdk-python source or examples documents how a tool that needs
-genuine human input (as opposed to a yes/no permission decision) surfaces
-in that headless mode. system_prompt.md still tells the agent to call
-AskUserQuestion first for a readable, conversational confirmation -- if
-that works it's a nicer UX; if it doesn't, the can_use_tool gate below is
-still what actually stops the flash/read from happening without you.
+- The recovery loop in main() handles the case a single tool call can't:
+  the agent needs a *decision* from you (upload failed, iteration cap hit,
+  a PASS condition is ambiguous), not just a mode-switch confirmation. Per
+  the 2026-07-22 end-to-end test, the one-shot query() function ends the
+  whole process after its first response -- there's no channel left for
+  your answer to reach the same session. ClaudeSDKClient fixes that: each
+  receive_response() call is one turn, and if the model's final message
+  isn't the AGENT_DONE sentinel (see system_prompt.md), main() blocks on a
+  real input() and feeds your reply back into the *same* session with
+  another client.query(). This is also why AskUserQuestion isn't in the
+  tool list any more -- the 2026-07-22 test confirmed the agent calls it,
+  but headless mode never turns it into an answerable exchange. The model
+  is instructed to just write a plain-text question and stop instead.
 """
 
 import asyncio
@@ -32,23 +33,26 @@ import os
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
+    ClaudeSDKClient,
     PermissionResultAllow,
     PermissionResultDeny,
     ResultMessage,
     TextBlock,
     ToolUseBlock,
-    query,
 )
 
 import config
 import hooks
 
-AGENT_TOOLS = ["Bash", "Read", "Edit", "Glob", "Grep", "AskUserQuestion"]
+AGENT_TOOLS = ["Bash", "Read", "Edit", "Glob", "Grep"]
 
 # Deliberately excludes "Bash" and "Edit": hooks.py decides those explicitly
 # per call, and the one case it leaves undecided (mode_confirm.py) needs to
 # reach can_use_tool below, which allowed_tools would otherwise bypass.
-PRE_APPROVED_TOOLS = ["Read", "Glob", "Grep", "AskUserQuestion"]
+PRE_APPROVED_TOOLS = ["Read", "Glob", "Grep"]
+
+DONE_MARKERS = ("AGENT_DONE: PASS", "AGENT_DONE: STOP")
+LOCAL_STOP_WORDS = {"stop", "quit", "exit", "q", "退出", "算了", "停止"}
 
 
 def _load_system_prompt():
@@ -101,31 +105,52 @@ def build_options():
 
 
 def _print_message(message):
+    """Print a message; return the done-marker line if this turn just finished."""
+    done = None
     if isinstance(message, AssistantMessage):
         for block in message.content:
             if isinstance(block, TextBlock):
                 print(block.text)
+                for marker in DONE_MARKERS:
+                    if marker in block.text:
+                        done = marker
             elif isinstance(block, ToolUseBlock):
                 print(f"[tool] {block.name} {block.input}")
     elif isinstance(message, ResultMessage):
         status = "错误" if message.is_error else "完成"
-        print(f"\n--- 会话{status}：{message.num_turns} 轮，耗时 {message.duration_ms}ms ---")
+        print(f"\n--- 本轮{status}：{message.num_turns} 轮内部工具调用，耗时 {message.duration_ms}ms ---")
+    return done
 
 
-async def _prompt_stream(prompt):
-    """Yield a streaming-mode prompt required by can_use_tool callbacks."""
-    yield {
-        "type": "user",
-        "message": {"role": "user", "content": prompt},
-    }
+async def _run_turn(client, prompt):
+    """Send one message, print the response, return the done-marker if the loop is over."""
+    await client.query(prompt)
+    done = None
+    async for message in client.receive_response():
+        marker = _print_message(message)
+        done = done or marker
+    return done
 
 
 async def main():
     options = build_options()
     prompt = "开始新一轮 ESP32 固件调试闭环：按 system_prompt.md 的流程走，从编译开始。"
 
-    async for message in query(prompt=_prompt_stream(prompt), options=options):
-        _print_message(message)
+    async with ClaudeSDKClient(options=options) as client:
+        while True:
+            done = await _run_turn(client, prompt)
+            if done:
+                print(f"\n=== 闭环结束：{done} ===")
+                return
+
+            reply = input(
+                "\n>>> agent 在等你的回复（上面是它的说明/问题）。"
+                "输入你的决定后回车继续；直接输入 stop/退出 结束本次运行...\n>>> "
+            ).strip()
+            if reply.lower() in LOCAL_STOP_WORDS:
+                print("已在本地终止，没有再发消息给 agent。")
+                return
+            prompt = reply
 
 
 if __name__ == "__main__":

@@ -107,12 +107,12 @@ async def guard_bash(input_data, tool_use_id, context):
         if count >= config.MAX_ITERATIONS:
             return _deny(
                 f"已达迭代上限 {config.MAX_ITERATIONS} 轮，为保护 flash 擦写寿命拦截本次烧录。"
-                "请用 AskUserQuestion 问用户如何继续。"
+                "不要再调用工具：直接用文字说明现状并停下，等用户回复后再继续。"
             )
         if not os.path.exists(config.MODE_FLASH_MARKER):
             return _deny(
-                "烧录前必须先确认已切换到烧录模式：调用 AskUserQuestion 问用户（按住 BOOT/IO0），"
-                "用户确认后运行 `python mode_confirm.py flash`，再重试这次 upload。"
+                "烧录前必须先用文字告诉用户需要切换到烧录模式（按住 BOOT/IO0），"
+                "用户确认切换完成后运行 `python mode_confirm.py flash`，再重试这次 upload。"
             )
         os.remove(config.MODE_FLASH_MARKER)
         _write_iteration_count(count + 1)
@@ -122,8 +122,8 @@ async def guard_bash(input_data, tool_use_id, context):
     if _is_read_serial_command(command):
         if not os.path.exists(config.MODE_RUN_MARKER):
             return _deny(
-                "读串口前必须先确认已切换回运行模式：调用 AskUserQuestion 问用户（按 RESET/EN），"
-                "用户确认后运行 `python mode_confirm.py run`，再重试这次 read_serial.py。"
+                "读串口前必须先用文字告诉用户需要切换回运行模式（按 RESET/EN），"
+                "用户确认切换完成后运行 `python mode_confirm.py run`，再重试这次 read_serial.py。"
             )
         os.remove(config.MODE_RUN_MARKER)
         open(config.SERIAL_LOCK, "w").close()

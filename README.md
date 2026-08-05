@@ -93,7 +93,7 @@ python phase1_verify.py
 ### 这次做了什么
 
 - 对照 [claude-agent-sdk-python](https://github.com/anthropics/claude-agent-sdk-python) 的真实源码（不是网页文档摘要）重写了 `hooks.py`：hook 回调是 `async def h(input_data, tool_use_id, context) -> dict`，`HookMatcher(matcher="Bash", hooks=[...])`，返回值是 `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"/"deny", ...}}` 或 `{}`（不表态）。
-- 新增 [agent.py](agent.py)：读 `system_prompt.md`，配置 `ClaudeAgentOptions(tools=..., allowed_tools=..., permission_mode="default", hooks=hooks.build_hook_matchers(), can_use_tool=confirm_mode_switch, model="sonnet")`，用 `query()` 跑一次闭环并把消息流打印出来。
+- 新增 [agent.py](agent.py)：读 `system_prompt.md`，配置 `ClaudeAgentOptions(tools=..., allowed_tools=..., permission_mode="default", hooks=hooks.build_hook_matchers(), can_use_tool=confirm_mode_switch, model="sonnet")`，用 `ClaudeSDKClient` 持久会话跑闭环（原因见下方"故障恢复循环"一节）。
 
 ### 人工确认烧录/运行模式的真正机制变了
 
@@ -105,7 +105,7 @@ python phase1_verify.py
 - `mode_confirm.py flash`/`run` 这两个命令特意留空（返回 `{}`），不放进 `allowed_tools`，这样它们会落到 `can_use_tool`。
 - `agent.py` 里的 `confirm_mode_switch` 就是 `can_use_tool` 的实现：命令匹配到 `mode_confirm.py flash` 就打印提示、`input()` 阻塞等你在终端按回车确认已切到烧录模式，`run` 同理；其他任何落到这里的调用一律拒绝（fail-closed，说明 hooks.py 有遗漏，不是意料内路径）。
 
-`system_prompt.md` 仍然让 agent 先调 `AskUserQuestion` 问一句再跑 `mode_confirm.py`——如果 `AskUserQuestion` 在无终端场景下确实能用，这就是更友好的对话式确认；如果不能用或效果不确定，真正卡住流程的还是 `can_use_tool` 这道验证过的关口，不依赖 agent"记得问"。
+最初 `system_prompt.md` 还让 agent 先调 `AskUserQuestion` 问一句再跑 `mode_confirm.py`，指望它在无终端场景下也能用；2026-07-22 真机测试证实这个指望落空了（见下方"故障恢复循环"一节），后来把 `AskUserQuestion` 整个从工具列表里去掉了，`can_use_tool` 是这一步唯一的把关机制。
 
 ### 验证情况
 
@@ -117,10 +117,21 @@ python phase1_verify.py
 4. `agent.build_options()` 用真实 `ClaudeAgentOptions(...)` 实际构造了一次，没有任何字段名/类型错误
 5. `agent.confirm_mode_switch` 单独测了四种情况（flash 确认、run 确认、非法命令、非法工具），`input()` 确实被正确调用、返回值类型正确
 
-**没有验证、需要你在真机上确认的**：
-- 2026-07-22 已在 Windows + ESP32-S3 + COM12 上完成一次真实端到端测试，编译、烧录、复位、串口采集与判定均通过；详见 [E2E_TEST_REPORT_2026-07-22.md](E2E_TEST_REPORT_2026-07-22.md)。
-- 已确认 `AskUserQuestion` 在当前无头 SDK/CLI 管道中不能形成可恢复的双向用户交互；`can_use_tool` 的 `input()` 模式门禁有效，但故障决策仍需改为持久 `ClaudeSDKClient` 会话或本地交互工具。
-- Windows 上 `python mode_confirm.py flash` 命令匹配及真实终端 `input()` 已验证可用。
+2026-07-22 已在 Windows + ESP32-S3 + COM12 上完成一次真实端到端测试，编译、烧录、复位、串口采集与判定均通过；详见 [E2E_TEST_REPORT_2026-07-22.md](E2E_TEST_REPORT_2026-07-22.md)。Windows 上 `python mode_confirm.py flash` 命令匹配及真实终端 `input()` 已验证可用。
+
+### 故障恢复循环
+
+那次真机测试也暴露了一个洞：首次烧录失败（`No serial data received`）之后，agent **没有循环**——`agent.py` 当时用的是一次性的 `query()` 函数，一轮响应打完整个进程就结束了，模型确实调用了 `AskUserQuestion` 问"要怎么办"，但没有任何通道能把你的回答喂回同一个 session。会话实际上卡死在那里，当天靠一个 agent.py 设计之外的脚本在会话外手动重跑才补上第二次烧录。
+
+修法：
+
+- `agent.py` 从一次性 `query()` 换成 `ClaudeSDKClient` 持久会话。`ClaudeSDKClient.query(prompt: str)` 直接接受字符串（不像 `query()` 函数配 `can_use_tool` 时需要绕道 streaming 模式），`receive_response()` 每次跑到一个 `ResultMessage` 就停，对应"一轮"。
+- `system_prompt.md` 定了一个哨兵约定：真正结束时最后一行必须是 `AGENT_DONE: PASS` 或 `AGENT_DONE: STOP`，别的任何时候都不能出现这个字符串。
+- `agent.py` 的 `main()` 循环：每轮结束检查有没有看到哨兵——看到就退出；没看到，说明模型是在等你的决定（烧录失败、迭代到上限、读数异常等 `test_spec.md` 里"必须停下问用户"的情况），这时候 `input()` 阻塞收集你的真实答复，通过 `client.query(你的答复)` 发回**同一个 session**，模型带着完整上下文继续判断——重试烧录、改代码、还是别的处理方式，由它根据你的答复决定，不再是写死的分支。
+- `AskUserQuestion` 彻底从 `tools`/`allowed_tools` 里去掉了。前一版还留着它当"更友好的对话提示"，但既然已经证实它在无头模式下问出去接不到答案，继续留着只会让模型误以为有这条路可用。现在模型被明确告知：需要问用户时不要调用任何工具，直接写文字说明情况然后停下——这段文字会被原样展示给你，你的回复会原样喂回去。
+- 烧录/运行模式切换（`mode_confirm.py`）不受影响，还是 `can_use_tool` 在同一个工具调用内部同步阻塞确认，不需要走这套"停下问、再回复"的机制。
+
+这套机制没有在真机上跑过（需要真实的失败场景触发），逻辑本身用假的 `ClaudeSDKClient` 单测过：哨兵检测、"卡住等人"和"真正结束"两种情况的区分、本地 `stop`/`退出` 快捷终止，均通过。
 
 ## 关键决策
 
@@ -137,3 +148,4 @@ python phase1_verify.py
 | Bash 命令白名单 | 只放行 arduino-cli / read_serial.py / mode_confirm.py / 基本文件查看命令，`hooks.py` 强制 |
 | 判定文件只读 | `test_spec.md` / `agent.py` / `hooks.py` / `config.py` 禁止 agent 通过 Edit/Write 修改 |
 | permission_mode | `"default"`，不用 `"bypassPermissions"`——后者会让 `mode_confirm.py` 调用也被自动放行，跳过 `can_use_tool` 的人工确认 |
+| 判断/故障恢复对话 | `ClaudeSDKClient` 持久会话 + `AGENT_DONE: PASS`/`STOP` 哨兵；模型停下等你时不调用工具，直接写文字，`agent.py` 用 `input()` 收集回复后原样发回同一个 session |
