@@ -1,1 +1,6 @@
-claude-agent-sdk>=0.1.0
+# LangGraph 架构（2026-09 重写）。旧的 claude-agent-sdk>=0.1.0 仍需要——
+# 修复节点内部用它让模型改代码，但只授予 Read/Edit，不给 Bash 和 MCP 工具。
+langgraph>=1.2
+langgraph-checkpoint-sqlite>=3.1
+mcp>=2.2                  # 官方 MCP SDK：LangGraph 节点用它直接调 embedded-mcp
+claude-agent-sdk>=0.2     # 仅用于修复节点的子调用
