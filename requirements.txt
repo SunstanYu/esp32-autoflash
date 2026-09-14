@@ -4,3 +4,5 @@ langgraph>=1.2
 langgraph-checkpoint-sqlite>=3.1
 mcp>=2.2                  # 官方 MCP SDK：LangGraph 节点用它直接调 embedded-mcp
 claude-agent-sdk>=0.2     # 仅用于修复节点的子调用
+pyserial>=3.5             # embedded-mcp 以子进程方式继承本 venv，
+                          # 它用 pyserial 检测串口——漏装会表现为『检测不到开发板』
