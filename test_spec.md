@@ -2,6 +2,8 @@
 
 Agent 读这份文件来决定 PASS / 可自动修复 / 必须问用户。**agent 禁止修改此文件**（`hooks.py` 强制只读，见 `guard_protected_files`）。
 
+`embedded` MCP server 的 `read_serial` 工具会预先算好"崩溃关键字命中"和"复位标记出现次数"这两项客观统计一起返回，不用 agent 自己从原始文本里数——但工具本身不做 PASS/FAIL 判定，判定规则仍然只在这份文件里。
+
 ## 当前测试目标
 
 <!-- 换测试的 sketch 时手动改这一节。目前是通用健康检查，对应 sketch/sketch.ino -->
@@ -29,5 +31,5 @@ Agent 读这份文件来决定 PASS / 可自动修复 / 必须问用户。**agen
 - 烧录失败：串口被占用 / 板子检测不到
 - 读数持续为 0 或 NaN（疑似接线问题，非代码可修）
 - 连续 3 轮修复后仍不过 PASS 条件
-- 达到迭代上限（见 `config.MAX_ITERATIONS`，当前 5 轮）
+- 达到烧录预算上限（`embedded` MCP server 的 `--budget`，见 `config.FLASH_BUDGET`，当前 5 轮）
 - PASS 条件本身有歧义、无法判断时

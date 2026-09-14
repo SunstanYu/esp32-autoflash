@@ -1,9 +1,5 @@
 __pycache__/
 *.pyc
-.iteration_count
-.mode_flash_confirmed
-.mode_run_confirmed
-.serial_lock
 build/
 *.egg-info/
 .venv/

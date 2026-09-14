@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "embedded": {
+      "type": "stdio",
+      "command": "python3",
+      "args": [
+        "-m",
+        "embedded_mcp",
+        "serve",
+        "--project",
+        "/Users/yujincheng/code/esp32-autoflash/sketch",
+        "--allow-root",
+        "/Users/yujincheng/code/esp32-autoflash",
+        "--budget",
+        "5"
+      ],
+      "env": {
+        "PYTHONPATH": "/Users/yujincheng/code/embedded-mcp",
+        "EMBEDDED_MCP_WIRE_LOG": "/tmp/embedded-mcp-wire.log"
+      }
+    }
+  }
+}

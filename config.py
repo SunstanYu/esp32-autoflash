@@ -1,43 +1,43 @@
 """Central configuration for the ESP32 auto-flash/debug loop.
 
-All tunable parameters live here so later phases (hooks, agent) can
-import a single source of truth instead of hardcoding values.
+As of the embedded-mcp migration, arduino-cli invocation, board FQBN
+mapping, serial baud rate, COM-port detection, mode-switch markers, and the
+flash iteration counter are no longer this repo's problem -- they live in
+embedded-mcp's own boards.py/state.py, keyed by board id / port / project,
+not by files in this directory. What's left here is just how to find and
+launch that server, plus the couple of settings still specific to this
+repo (which board, how many flashes per session, which model).
 """
 
 import os
 
-# --- Board / toolchain ---
-# Adafruit ESP32-S3 Feather (STEMMA QT/Qwiic) 8MB Flash, No PSRAM  [product 5691]
-# 与通用 esp32:esp32:esp32s3 的关键差异：
-#   CDCOnBoot=cdc   —— Serial 走原生 USB；通用板默认 Disabled，会绑到 UART0 物理引脚，
-#                      导致烧录后从 USB 串口一个字节都读不到（闭环的验证环节直接失效）
-#   USBMode=default —— TinyUSB；板子会以 Adafruit VID 0x239A 枚举，端口名可能与烧录前不同
-#   FlashSize=8M    —— 实测 embedded 8MB (GD, quad)；通用板默认 4M 会浪费后半片
-# 换板子请设 ESP32_FQBN，不要改这里。
-FQBN = os.environ.get("ESP32_FQBN", "esp32:esp32:adafruit_feather_esp32s3_nopsram")
-ARDUINO_CLI = os.environ.get("ARDUINO_CLI_PATH", "arduino-cli")
+# --- embedded-mcp ---
+# Local checkout, not a published package -- launched with this on PYTHONPATH
+# (matches embedded-mcp's own README example) rather than requiring it be
+# pip-installed into whatever environment runs this repo.
+EMBEDDED_MCP_PATH = os.environ.get("EMBEDDED_MCP_PATH", "/Users/yujincheng/code/embedded-mcp")
 
-# --- Serial ---
-BAUD_RATE = 115200
-SERIAL_READ_DURATION = 10  # seconds
+# Board id from embedded-mcp/embedded_mcp/boards.py. Confirmed against the
+# real hardware (not the generic "esp32s3_devkit" profile, which shares this
+# board's FQBN family but defaults CDCOnBoot to Disabled -- Serial binds to
+# the UART0 physical pins instead of native USB, and the serial-read step of
+# this whole closed loop would silently come back empty):
+#   CDCOnBoot=cdc   -- Serial rides native USB; the generic profile doesn't
+#                      enable this, so USB serial reads nothing
+#   USBMode=default -- TinyUSB; board re-enumerates under the Adafruit VID
+#                      0x239A after flashing (embedded-mcp's flash tool
+#                      handles this -- see reenumerates_after_flash)
+#   FlashSize=8M    -- actual chip is 8MB; the generic profile assumes 4M
+EMBEDDED_MCP_BOARD = os.environ.get("EMBEDDED_MCP_BOARD", "adafruit_feather_esp32s3_nopsram")
 
-# --- COM port ---
-# Set ESP32_COM_PORT (e.g. "COM12" or "/dev/cu.usbserial-0001") to skip
-# detection. Leave it unset to auto-detect via `arduino-cli board list`.
-COM_PORT = os.environ.get("ESP32_COM_PORT")
+# Flash attempts per session before embedded-mcp's `flash` tool refuses
+# outright (its own circuit breaker against an agent stuck in an edit-flash-
+# still-broken loop, not a flash-wear limit -- see embedded-mcp/README.md).
+FLASH_BUDGET = 5
 
-# --- Loop safety (used by later phases) ---
-MAX_ITERATIONS = 5  # protects flash write endurance
-
-# --- Agent (Phase 3) ---
+# --- Agent ---
 AGENT_MODEL = "sonnet"  # model alias; claude_agent_sdk resolves it via the CLI
 
 # --- Paths ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 SKETCH_DIR = os.path.join(PROJECT_ROOT, "sketch")
-
-# --- Hook state files (written/read by hooks.py + mode_confirm.py; not for manual editing) ---
-ITERATION_FILE = os.path.join(PROJECT_ROOT, ".iteration_count")
-MODE_FLASH_MARKER = os.path.join(PROJECT_ROOT, ".mode_flash_confirmed")
-MODE_RUN_MARKER = os.path.join(PROJECT_ROOT, ".mode_run_confirmed")
-SERIAL_LOCK = os.path.join(PROJECT_ROOT, ".serial_lock")

@@ -1,41 +1,53 @@
-"""Phase 3: wires config/hooks/system_prompt into a real Claude Agent SDK loop.
+"""Wires config/hooks/system_prompt into a real Claude Agent SDK loop.
 
-Compile -> confirm flash mode -> upload -> confirm run mode -> read serial ->
-judge against test_spec.md -> repeat or stop, per system_prompt.md.
+Compile -> flash -> read serial -> judge against test_spec.md -> repeat or
+stop, per system_prompt.md. As of the embedded-mcp migration, compile/flash/
+read_serial/status are no longer our own Bash-driven wrappers around
+arduino-cli -- they're tools on the `embedded` MCP server (a separate local
+project, github.com's local checkout at EMBEDDED_MCP_PATH below), connected
+via ClaudeAgentOptions.mcp_servers. See hooks.py's module docstring and the
+vault note ("为什么改用 embedded-mcp") for the full reasoning; the short
+version is that embedded-mcp already solves per-port serial locking, a real
+flash-iteration budget, and board-specific flash behavior (some boards
+reset into bootloader on their own, some need a human to press BOOTSEL)
+more robustly than this repo's own file-marker guardrails did, and it's
+meant to be reused across this project's other boards later.
 
-Two layers of human-in-the-loop, doing different jobs:
+Two human-in-the-loop mechanisms remain, and they're doing different jobs
+than in the pre-MCP version:
 
-- can_use_tool (confirm_mode_switch) gates a single tool call *within* a
-  turn: hooks.py leaves `mode_confirm.py` calls undecided so they fall
-  through here, and this blocks on a real terminal input() before letting
-  them run. Verified against examples/tool_permission_callback.py -- this
-  runs in agent.py's own process, not the CLI subprocess, so it can
-  actually reach your terminal. The turn keeps going once you confirm.
+- Mode-switch confirmation is now embedded-mcp's own problem, not ours: its
+  `flash` tool checks the board profile itself and either flashes straight
+  away (auto_download_mode boards) or refuses with instructions for the
+  model to relay to you, telling you to run `embedded-mcp confirm <port>`
+  yourself in your own terminal once you've flipped the board into
+  bootloader mode. There is no more can_use_tool callback gating a
+  `mode_confirm.py` Bash call -- that script and the callback are both
+  gone, because there's no in-session tool call left to gate. This is a
+  real simplification, not a missing feature.
 
-- The recovery loop in main() handles the case a single tool call can't:
-  the agent needs a *decision* from you (upload failed, iteration cap hit,
-  a PASS condition is ambiguous), not just a mode-switch confirmation. Per
-  the 2026-07-22 end-to-end test, the one-shot query() function ends the
-  whole process after its first response -- there's no channel left for
-  your answer to reach the same session. ClaudeSDKClient fixes that: each
-  receive_response() call is one turn, and if the model's final message
-  isn't the AGENT_DONE sentinel (see system_prompt.md), main() blocks on a
-  real input() and feeds your reply back into the *same* session with
-  another client.query(). This is also why AskUserQuestion isn't in the
-  tool list any more -- the 2026-07-22 test confirmed the agent calls it,
-  but headless mode never turns it into an answerable exchange. The model
-  is instructed to just write a plain-text question and stop instead.
+- The recovery loop in main() is still needed for everything else that
+  requires a decision from you (flash failed, a `flash`/`erase_flash` call
+  comes back asking you to run `embedded-mcp confirm` first, the iteration
+  budget is exhausted, a PASS condition is ambiguous). Per the 2026-07-22
+  end-to-end test, the one-shot query() function ends the whole process
+  after its first response -- there's no channel left for your answer to
+  reach the same session. ClaudeSDKClient fixes that: each receive_response()
+  call is one turn, and if the model's final message isn't the AGENT_DONE
+  sentinel (see system_prompt.md), main() blocks on a real input() and
+  feeds your reply back into the *same* session with another client.query().
+  This is also why AskUserQuestion still isn't in the tool list -- headless
+  mode never turns it into an answerable exchange (confirmed on 2026-07-22).
 """
 
 import asyncio
 import os
+import sys
 
 from claude_agent_sdk import (
     AssistantMessage,
     ClaudeAgentOptions,
     ClaudeSDKClient,
-    PermissionResultAllow,
-    PermissionResultDeny,
     ResultMessage,
     TextBlock,
     ToolUseBlock,
@@ -46,9 +58,11 @@ import hooks
 
 AGENT_TOOLS = ["Bash", "Read", "Edit", "Glob", "Grep"]
 
-# Deliberately excludes "Bash" and "Edit": hooks.py decides those explicitly
-# per call, and the one case it leaves undecided (mode_confirm.py) needs to
-# reach can_use_tool below, which allowed_tools would otherwise bypass.
+# Read/Glob/Grep are read-only, safe to pre-approve. Bash and Edit are
+# deliberately left OUT: hooks.py's guard_bash/guard_protected_files give an
+# explicit allow/deny for every call to those, which is authoritative and
+# skips this list anyway -- leaving them out here is just documentation of
+# "hooks.py decides these, not this list."
 PRE_APPROVED_TOOLS = ["Read", "Glob", "Grep"]
 
 DONE_MARKERS = ("AGENT_DONE: PASS", "AGENT_DONE: STOP")
@@ -61,34 +75,22 @@ def _load_system_prompt():
         return f.read()
 
 
-async def confirm_mode_switch(tool_name, tool_input, context):
-    """can_use_tool: block on a real terminal confirmation before mode_confirm.py runs."""
-    if tool_name == "Bash":
-        command = (tool_input or {}).get("command", "").strip()
-
-        if command.startswith("python mode_confirm.py flash"):
-            input(
-                "\n>>> Agent 即将烧录固件。请把板子切换到烧录模式"
-                "（按住 BOOT/IO0，点一下 RESET/EN，再松开 BOOT）。\n"
-                ">>> 完成后按 Enter 继续..."
-            )
-            return PermissionResultAllow()
-
-        if command.startswith("python mode_confirm.py run"):
-            input(
-                "\n>>> Agent 即将读串口。请把板子切换回运行模式（点一下 RESET/EN）。\n"
-                ">>> 完成后按 Enter 继续..."
-            )
-            return PermissionResultAllow()
-
-    # Everything else should already have an explicit allow/deny from hooks.py.
-    # Landing here means that didn't happen -- fail closed instead of guessing.
-    return PermissionResultDeny(
-        message=(
-            f"未预期的工具调用落到了权限确认层：{tool_name} {tool_input!r}。"
-            "hooks.py 应该已经明确 allow/deny 了这次调用，出现在这里说明护栏有遗漏。"
-        )
-    )
+def _embedded_mcp_server_config():
+    # --allow-root widens the project-path whitelist (tools.py's Runtime._allowed)
+    # beyond just the sketch/ dir passed as --project -- matches the .mcp.json
+    # already checked into this repo for interactive `claude` sessions, so both
+    # entry points agree on what the model's allowed to point project_dir at.
+    args = ["-m", "embedded_mcp", "serve", "--project", config.SKETCH_DIR,
+             "--allow-root", config.PROJECT_ROOT,
+             "--budget", str(config.FLASH_BUDGET)]
+    if config.EMBEDDED_MCP_BOARD:
+        args += ["--board", config.EMBEDDED_MCP_BOARD]
+    return {
+        "type": "stdio",
+        "command": sys.executable,
+        "args": args,
+        "env": {"PYTHONPATH": config.EMBEDDED_MCP_PATH},
+    }
 
 
 def build_options():
@@ -99,7 +101,7 @@ def build_options():
         allowed_tools=PRE_APPROVED_TOOLS,
         permission_mode="default",
         hooks=hooks.build_hook_matchers(),
-        can_use_tool=confirm_mode_switch,
+        mcp_servers={hooks.MCP_SERVER_NAME: _embedded_mcp_server_config()},
         model=config.AGENT_MODEL,
     )
 
@@ -134,7 +136,7 @@ async def _run_turn(client, prompt):
 
 async def main():
     options = build_options()
-    prompt = "开始新一轮 ESP32 固件调试闭环：按 system_prompt.md 的流程走，从编译开始。"
+    prompt = "开始新一轮 ESP32 固件调试闭环：按 system_prompt.md 的流程走，从 status 开始。"
 
     async with ClaudeSDKClient(options=options) as client:
         while True:
