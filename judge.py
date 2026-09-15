@@ -68,7 +68,8 @@ def judge_flash(result: dict) -> Judgment:
     return Judgment(Verdict.ASK_HUMAN, f"烧录未成功：{reason}", detail)
 
 
-def judge_serial(result: dict, fix_round: int) -> Judgment:
+def judge_serial(result: dict, fix_round: int,
+                 build_path: str | None = None) -> Judgment:
     """串口输出判定 —— test_spec.md 的 PASS 四条件，逐条检查。"""
     if result.get("拒绝原因"):      # 读串口本身失败（端口占用/检测不到板子）
         return Judgment(Verdict.ASK_HUMAN,
@@ -94,11 +95,23 @@ def judge_serial(result: dict, fix_round: int) -> Judgment:
                 [m for m in CRASH_MARKERS if m in out])
     checks["②无崩溃"] = not hits
     if hits:
+        # ★ 把 backtrace 的十六进制地址解成「源码文件:行号」再给模型。
+        # 原始 backtrace 对模型是一堆无意义的地址，解析后诊断准确率差两个量级。
+        bt_text = ""
+        try:
+            import backtrace as _bt
+            bt = _bt.resolve(out, build_path)
+            if bt.get("文本"):
+                bt_text = "\n\n" + bt["文本"]
+            elif bt.get("有backtrace"):
+                bt_text = f"\n\n（串口里有 Backtrace 但未能解析：{bt['说明']}）"
+        except Exception as e:      # 解析失败不该让判定崩掉
+            bt_text = f"\n\n（backtrace 解析异常：{e}）"
         return Judgment(Verdict.AUTO_FIX,
                         f"检测到崩溃关键字 {hits}（test_spec: 可自动修复，分析 backtrace）",
-                        {**checks, "命中": hits},
-                        fix_hint=f"固件崩溃了，串口里命中 {hits}。以下是串口输出，"
-                                 f"请分析 backtrace 定位崩溃原因并修复：\n{out[-3000:]}")
+                        {**checks, "命中": hits, "backtrace已解析": bool(bt_text.strip())},
+                        fix_hint=f"固件崩溃了，串口里命中 {hits}。"
+                                 f"{bt_text}\n\n串口输出：\n{out[-2500:]}")
 
     # 条件②补充：异常复位环（同窗口反复 rst + 重复启动日志）
     n_rst = int(stats.get("复位标记出现次数") or len(RESET_RE.findall(out)))

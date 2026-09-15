@@ -107,7 +107,9 @@ async def n_read_serial(s: S) -> dict:
     _log("\n[read_serial] 立刻读串口（抓启动日志）…")
     dur = int(s.get("serial_duration") or 10)
     r = await _mcp.read_serial(duration=dur)
-    j = judge.judge_serial(r, s.get("fix_round", 0))
+    # 把编译产物路径传给判定层 —— backtrace 解析需要 .elf
+    j = judge.judge_serial(r, s.get("fix_round", 0),
+                           build_path=(s.get("compile_result") or {}).get("构建产物"))
     _log(f"   行数={r.get('行数')} → {j.reason}")
     # 这一轮走完了，落一条结构化记录（评测数据源）
     record = {
