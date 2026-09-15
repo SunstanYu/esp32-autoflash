@@ -6,3 +6,8 @@ mcp>=2.2                  # 官方 MCP SDK：LangGraph 节点用它直接调 emb
 claude-agent-sdk>=0.2     # 仅用于修复节点的子调用
 pyserial>=3.5             # embedded-mcp 以子进程方式继承本 venv，
                           # 它用 pyserial 检测串口——漏装会表现为『检测不到开发板』
+
+# 文档检索（「查文档」动作的后端）
+pypdf>=6.0                # 解析 ESP32-S3 TRM / datasheet
+sentence-transformers>=5  # 本地 embedding，不依赖 API key
+chromadb>=1.5             # 向量库（当前用内存+npy 缓存，保留依赖便于切换）

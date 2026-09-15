@@ -47,8 +47,16 @@ class S(TypedDict, total=False):
     fix_hint: str                # 给修复节点的线索
     fix_round: int               # 已修复轮次
 
+    # --- 决策相关（agent 自主性所在）---
+    action: str                  # 诊断节点选的动作
+    action_why: str              # 选它的理由
+    action_note: str             # 给执行节点的补充
+    serial_duration: int         # 「再采数据」可以调长采集时间
+    doc_answer: str              # 「查文档」的检索结果
+
     # --- 累积型：跨轮历史（评测的数据源）---
     rounds: Annotated[list, operator.add]     # 每轮一条结构化记录
+    decisions: Annotated[list, operator.add]  # 每次诊断决策，评测「决策质量」用
 
     # --- 终态 ---
     outcome: str                 # PASS / ASK_HUMAN / LIMIT
@@ -97,7 +105,8 @@ async def n_flash(s: S) -> dict:
 
 async def n_read_serial(s: S) -> dict:
     _log("\n[read_serial] 立刻读串口（抓启动日志）…")
-    r = await _mcp.read_serial(duration=10)
+    dur = int(s.get("serial_duration") or 10)
+    r = await _mcp.read_serial(duration=dur)
     j = judge.judge_serial(r, s.get("fix_round", 0))
     _log(f"   行数={r.get('行数')} → {j.reason}")
     # 这一轮走完了，落一条结构化记录（评测数据源）
@@ -111,7 +120,36 @@ async def n_read_serial(s: S) -> dict:
         "checks": j.details,
     }
     return {"serial_result": r, "verdict": j.verdict.value, "reason": j.reason,
-            "fix_hint": j.fix_hint, "rounds": [record]}
+            "fix_hint": j.fix_hint, "verdict_details": j.details, "rounds": [record]}
+
+
+async def n_diagnose(s: S) -> dict:
+    """★ 诊断决策节点：让模型决定下一步做什么。
+
+    这是整个闭环里 agent 自主性的所在。它【不执行】任何动作，只做决策；
+    执行由下面各个节点完成——这样每个动作都还在代码的掌控下。
+    """
+    import diagnose
+    rnd = s.get("fix_round", 0)
+    d = await diagnose.decide(
+        fix_round=rnd, max_rounds=judge.MAX_FIX_ROUNDS,
+        reason=s.get("reason", ""), details=s.get("verdict_details", {}),
+        fix_hint=s.get("fix_hint", ""), history=s.get("decisions", []),
+        log=_log)
+    return {"action": d.action, "action_why": d.why, "action_note": d.note,
+            "decisions": [{"round": rnd, "action": d.action, "why": d.why,
+                           "reason_seen": s.get("reason", "")}]}
+
+
+async def n_lookup_docs(s: S) -> dict:
+    """查文档节点：检索 ESP-IDF / ESP32-S3 手册。"""
+    import docs_rag
+    q = s.get("action_note") or s.get("reason", "")
+    _log(f"\n[查文档] 检索：{q[:60]}")
+    ans = await docs_rag.lookup(q, context=s.get("fix_hint", ""))
+    _log(f"   命中 {ans['命中数']} 段")
+    return {"doc_answer": ans["摘要"],
+            "rounds": [{"round": s.get("fix_round", 0), "查文档": ans}]}
 
 
 async def n_fix(s: S) -> dict:
@@ -119,7 +157,12 @@ async def n_fix(s: S) -> dict:
     import fixer
     rnd = s.get("fix_round", 0)
     _log(f"\n[修复] 第 {rnd+1} 次改代码（模型只有 Read/Edit）…")
-    out = await fixer.fix(s.get("fix_hint", ""), log=_log)
+    hint = s.get("fix_hint", "")
+    if s.get("doc_answer"):
+        hint += f"\n\n【文档检索结果，供参考】\n{s['doc_answer']}"
+    if s.get("action_note"):
+        hint += f"\n\n【诊断环节的补充说明】\n{s['action_note']}"
+    out = await fixer.fix(hint, log=_log)
     _log(f"   改了 {len(out['edits'])} 处")
     return {"fix_round": rnd + 1, "rounds": [{"round": rnd, "fix": out}]}
 
@@ -141,10 +184,11 @@ def after_compile(s: S) -> str:
     if s.get("verdict") == Verdict.AUTO_FIX.value and \
             s.get("compile_result", {}).get("编译结果") == "成功":
         return "烧录"
-    # 编译失败 → 先看轮次上限，再决定修还是问人
+    # 编译失败 → 先看硬性上限，再交给诊断（编译错多半直接改，
+    # 但涉及 API 用法时模型可以选「查文档」）
     if judge.check_round_limit(s.get("fix_round", 0)):
         return "问人"
-    return "修复"
+    return "诊断"
 
 
 def after_flash(s: S) -> str:
@@ -152,14 +196,44 @@ def after_flash(s: S) -> str:
 
 
 def after_serial(s: S) -> str:
+    """判定之后去哪。
+
+    ★ 改动要点：AUTO_FIX 不再直奔「修复」，而是先进【诊断节点】让模型决定
+    下一步。这就是从工作流变成 agent 的那一刀——失败有了多条出路。
+
+    但注意：PASS 和 ASK_HUMAN 仍由代码直接决定，【不问模型】。
+    模型只在「可以继续尝试」这个前提下，选择怎么继续。
+    """
     v = s.get("verdict")
     if v == Verdict.PASS.value:
         return "结束"
     if v == Verdict.ASK_HUMAN.value:
         return "问人"
-    # AUTO_FIX：还能不能再修一轮？（终止条件写死，不问模型）
-    limit = judge.check_round_limit(s.get("fix_round", 0))
-    return "问人" if limit else "修复"
+    # AUTO_FIX：先看硬性上限（代码强制，模型绕不过），再交给诊断
+    if judge.check_round_limit(s.get("fix_round", 0)):
+        return "问人"
+    return "诊断"
+
+
+def after_diagnose(s: S) -> str:
+    """把模型选的动作派发到对应节点。
+
+    动作空间是代码给的，模型只能从五个里选——它编不出新动作，
+    也不能直接执行，执行永远由下面的节点做。
+    """
+    action = s.get("action", "改代码")
+    return {
+        "改代码":   "修复",
+        "再采数据": "再采数据",
+        "查文档":   "查文档",
+        "重烧一次": "烧录",
+        "升级给人": "问人",
+    }.get(action, "修复")
+
+
+def after_lookup(s: S) -> str:
+    """查完文档就去修代码（带着检索结果）。"""
+    return "修复"
 
 
 def build():
@@ -168,17 +242,27 @@ def build():
     g.add_node("编译", n_compile)
     g.add_node("烧录", n_flash)
     g.add_node("读串口", n_read_serial)
+    g.add_node("诊断", n_diagnose)          # ★ agent 自主性所在
+    g.add_node("查文档", n_lookup_docs)
+    g.add_node("再采数据", n_read_serial)    # 复用读串口节点
     g.add_node("修复", n_fix)
     g.add_node("结束", n_done)
 
     g.add_edge(START, "状态")
     g.add_edge("状态", "编译")
     g.add_conditional_edges("编译", after_compile,
-                            {"烧录": "烧录", "修复": "修复", "问人": "结束"})
+                            {"烧录": "烧录", "诊断": "诊断", "问人": "结束"})
     g.add_conditional_edges("烧录", after_flash,
                             {"读串口": "读串口", "问人": "结束"})
     g.add_conditional_edges("读串口", after_serial,
-                            {"结束": "结束", "修复": "修复", "问人": "结束"})
+                            {"结束": "结束", "诊断": "诊断", "问人": "结束"})
+    # ★ 诊断的五个出口 —— 失败不再只有「改代码」一条路
+    g.add_conditional_edges("诊断", after_diagnose,
+                            {"修复": "修复", "再采数据": "再采数据",
+                             "查文档": "查文档", "烧录": "烧录", "问人": "结束"})
+    g.add_conditional_edges("查文档", after_lookup, {"修复": "修复"})
+    g.add_conditional_edges("再采数据", after_serial,
+                            {"结束": "结束", "诊断": "诊断", "问人": "结束"})
     g.add_edge("修复", "编译")          # 修完回去重编 —— 这就是闭环
     g.add_edge("结束", END)
     return g.compile()
