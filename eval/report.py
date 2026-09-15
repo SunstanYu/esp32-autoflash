@@ -126,12 +126,25 @@ def main() -> int:
         print(render(mo, f"上一次 {old['session']}（基线）", a.md))
         print("\n" + ("---\n" if a.md else "="*60 + "\n"))
         print(render(mn, f"最新 {new['session']}", a.md))
-        print("\n" + ("## 变化" if a.md else "变化："))
-        for k, fmt in [("行为正确", "{}/{}"), ("修好了", "{}/{}"), ("正确升级", "{}/{}")]:
-            tot = {"行为正确": "总数", "修好了": "该修好的", "正确升级": "该升级的"}[k]
-            o, n = mo.get(k, 0), mn.get(k, 0)
-            arrow = "↑" if n > o else ("↓" if n < o else "→")
-            print(f"  {k:8} {o}/{mo.get(tot,0)} {arrow} {n}/{mn.get(tot,0)}")
+        print("\n" + ("## 变化（比率才可比 —— 两次的 case 数可能不同）" if a.md else
+                        "变化（比率才可比 —— 两次的 case 数可能不同）："))
+        for label, num, den in [("行为正确率", "行为正确", "总数"),
+                                ("自动修复成功率", "修好了", "该修好的"),
+                                ("升级准确率", "正确升级", "该升级的")]:
+            o_n, o_d = mo.get(num, 0), mo.get(den, 0)
+            n_n, n_d = mn.get(num, 0), mn.get(den, 0)
+            o_p = o_n / o_d * 100 if o_d else 0
+            n_p = n_n / n_d * 100 if n_d else 0
+            arrow = "↑" if n_p > o_p + 0.5 else ("↓" if n_p < o_p - 0.5 else "→")
+            delta = f"  ({n_p - o_p:+.0f}pt)" if abs(n_p - o_p) >= 0.5 else ""
+            print(f"  {label:16} {o_n}/{o_d}={o_p:.0f}%  {arrow}  {n_n}/{n_d}={n_p:.0f}%{delta}")
+        # 误修复率单独算（越低越好）
+        o_bad = (mo.get("该修好的",0) - mo.get("修好了",0))
+        n_bad = (mn.get("该修好的",0) - mn.get("修好了",0))
+        o_p = o_bad / mo["该修好的"] * 100 if mo.get("该修好的") else 0
+        n_p = n_bad / mn["该修好的"] * 100 if mn.get("该修好的") else 0
+        arrow = "↓好" if n_p < o_p - 0.5 else ("↑差" if n_p > o_p + 0.5 else "→")
+        print(f"  {'★ 误修复率':16} {o_p:.0f}%  {arrow}  {n_p:.0f}%  ({n_p - o_p:+.0f}pt，越低越好)")
         return 0
 
     d = load(files[0])
