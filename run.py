@@ -44,7 +44,7 @@ async def main() -> int:
     async with EmbeddedMCP() as mcp:
         graph.bind(mcp)
         final = await app.ainvoke(
-            {"fix_round": 0, "rounds": []},
+            {"fix_round": 0, "rounds": [], "decisions": []},
             config={"recursion_limit": RECURSION_LIMIT})
 
     elapsed = time.time() - t0
@@ -55,6 +55,10 @@ async def main() -> int:
         "fix_rounds": final.get("fix_round", 0),
         "elapsed_sec": round(elapsed, 1),
         "rounds": final.get("rounds", []),
+        # ★ 诊断决策记录：评测「决策质量」的数据源
+        # （agent 每次选了什么动作、为什么选它）
+        "decisions": final.get("decisions", []),
+        "actions_taken": [d.get("action") for d in final.get("decisions", [])],
     }
     os.makedirs(RUNS_DIR, exist_ok=True)
     path = os.path.join(RUNS_DIR, f"{run_id}.json")
