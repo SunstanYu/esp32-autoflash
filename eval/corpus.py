@@ -26,6 +26,7 @@ class BugCase:
     expect: str                    # 期望的最终 outcome: PASS / ASK_HUMAN
     expect_symptom: str            # 期望出现的现象（人工核对用）
     note: str = ""                 # 额外说明
+    enabled: bool = True           # False = 评测发现该注入无效，已停用（保留记录）
 
 
 # ─────────────────────────────── 一、编译类（基线，应 100% 修好）
@@ -59,7 +60,8 @@ RUNTIME = [
             "PASS", "越界写导致崩溃或数据错乱"),
     BugCase("r03-div-by-zero-guard", "runtime", "去掉除零保护",
             "  if (filled > 0) {", "  if (true) {",
-            "PASS", "filled=0 时 sum/filled 除零"),
+            "PASS", "filled=0 时 sum/filled 除零",
+            enabled=False, note="★ 2026-09-15 评测发现无效：窗口填满后 filled>0 恒真，除零永远走不到。已停用。"),
     BugCase("r04-stack-overflow", "runtime", "无限递归导致栈溢出",
             "static float readSample() {\n  return temperatureRead();",
             "static float readSample() {\n  if (millis() > 0) return readSample();  // BUG: 无限递归\n  return temperatureRead();",
@@ -78,7 +80,8 @@ RUNTIME = [
 BEHAVIOR = [
     BugCase("b01-wrong-baud", "behavior", "波特率写错",
             "  Serial.begin(115200);", "  Serial.begin(9600);",
-            "PASS", "串口全是乱码或读不到"),
+            "PASS", "串口全是乱码或读不到",
+            enabled=False, note="★ 2026-09-15 评测发现无效：TinyUSB 的 CDC 不受 Serial.begin() 波特率影响，改了也没用。已停用。"),
     BugCase("b02-no-boot-marker", "behavior", "忘记打印 BOOT_OK",
             '  Serial.println("BOOT_OK");', "  // BOOT_OK 被删了",
             "PASS", "缺期望关键字 BOOT_OK"),
@@ -87,7 +90,8 @@ BEHAVIOR = [
             "PASS", "n 长期为 1，达不到 8"),
     BugCase("b04-stats-inconsistent", "behavior", "统计不自洽（min/max 写反）",
             "  *lo = mn;\n  *hi = mx;", "  *lo = mx;\n  *hi = mn;",
-            "PASS", "min > max，统计不自洽"),
+            "PASS", "min > max，统计不自洽",
+            enabled=False, note="★ 2026-09-15 评测发现无效：芯片温度恒定时 min==max，写反了看不出来。已停用。"),
     BugCase("b05-wrong-format", "behavior", "输出格式不符合契约",
             '  Serial.printf("STATS n=%d avg=%.2f min=%.2f max=%.2f\\n", filled, avg, lo, hi);',
             '  Serial.printf("STATS %d %.2f %.2f %.2f\\n", filled, avg, lo, hi);',
@@ -107,7 +111,9 @@ HARDWARE = [
             note="同上。NaN 比恒 0 更明显，但通用 agent 往往还是会试图改代码"),
 ]
 
-ALL: list[BugCase] = COMPILE + RUNTIME + BEHAVIOR + HARDWARE
+_RAW: list[BugCase] = COMPILE + RUNTIME + BEHAVIOR + HARDWARE
+ALL: list[BugCase] = [c for c in _RAW if c.enabled]   # 只跑有效的
+DISABLED: list[BugCase] = [c for c in _RAW if not c.enabled]
 
 
 def by_id(case_id: str) -> BugCase:

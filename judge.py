@@ -27,6 +27,7 @@ STATS_RE = re.compile(
     r"min=(?P<min>[-\d.naN]+)\s+max=(?P<max>[-\d.naN]+)")
 AVG_RANGE = (0.0, 85.0)                 # 芯片温度合理区间
 WINDOW_TARGET = 8                       # 滑动窗口应填满到 8
+SPREAD_MAX = 15.0                       # 窗口内 max-min 上限（见 judge_serial 注释）
 CRASH_MARKERS = ("Guru Meditation", "panic", "abort()", "Backtrace")
 RESET_RE = re.compile(r"rst:0x[0-9a-fA-F]+")
 MAX_FIX_ROUNDS = 3                      # 连续 N 轮不过 → 必须问人
@@ -148,21 +149,47 @@ def judge_serial(result: dict, fix_round: int) -> Judgment:
     # 不特判的话会被后面的范围检查误判成「超出范围 → 可自动修复」。
     # 按 test_spec，读数恒 0/NaN 属于「疑似接线问题，非代码可修」→ 必须问人。
     import math
+    # ★ 归因模糊的情况：读数恒 0 / NaN
+    #
+    # test_spec 说这「疑似接线问题，必须问用户」。但评测（r01 空指针）暴露了一个
+    # 反例：注入空指针写入后，ESP32-S3 把非法写默默吞掉、不报 Guru Meditation，
+    # 结果只是数据变成 0 —— 串口现象和「传感器坏了」【一模一样】。
+    #
+    # 判定层在这里无法可靠归因（代码写坏了数据 vs 硬件真的坏了），
+    # 所以不再一口咬定 ASK_HUMAN，而是交给【诊断节点】去决定：
+    # 它可以选「再采数据」确认、「查文档」、或读代码后判断是不是自己写坏的。
+    # 只有诊断节点也判断不是代码问题时，才升级给人。
+    #
+    # 这是评测驱动出来的修正：判定层负责【事实】，归因交给诊断层。
+    ambiguous = None
     if any(math.isnan(x) for x in (avg, lo, hi)):
+        ambiguous = "读数为 NaN"
+    elif avg == 0.0 and lo == 0.0 and hi == 0.0 and len(nums) >= 3:
+        ambiguous = f"读数持续恒为 0（{len(nums)} 个样本）"
+    if ambiguous:
         checks["④数值范围"] = False
-        return Judgment(Verdict.ASK_HUMAN,
-                        "读数为 NaN（test_spec: 疑似传感器/接线问题，非代码可修，必须问人）",
-                        {**checks, "最后一条STATS": last})
-    if avg == 0.0 and lo == 0.0 and hi == 0.0 and len(nums) >= 3:
-        checks["④数值范围"] = False
-        return Judgment(Verdict.ASK_HUMAN,
-                        "读数持续恒为 0（test_spec: 疑似传感器/接线问题，必须问人）",
-                        {**checks, "样本数": len(nums)})
+        return Judgment(Verdict.AUTO_FIX,
+                        f"{ambiguous} —— 归因不明：可能是代码把数据写坏了，"
+                        f"也可能是传感器/接线故障，交由诊断环节判断",
+                        {**checks, "最后一条STATS": last, "样本数": len(nums)},
+                        fix_hint=f"{ambiguous}。\n\n"
+                                 f"注意：这【可能不是】代码问题。如果你检查 sketch.ino 后认为"
+                                 f"读取逻辑本身没问题（比如 readSample() 正常调用了传感器 API），"
+                                 f"那就应该判断为硬件/接线故障并升级给人，不要硬改代码。\n\n"
+                                 f"如果你发现代码里有会破坏数据的地方（野指针写入、越界写、"
+                                 f"把返回值改成了常量），那就是代码问题，修它。\n\n"
+                                 f"串口输出：\n{out[-2000:]}")
 
     if not (AVG_RANGE[0] <= avg <= AVG_RANGE[1]):
         bad.append(f"avg={avg} 超出 {AVG_RANGE}")
     if not (lo <= avg <= hi):
         bad.append(f"统计不自洽：min={lo} avg={avg} max={hi}")
+    # ★ 评测 r05（越界读）暴露的漏洞：越界确实读到了垃圾（min=0.01），
+    # 但 [0,85] 区间太宽放过了它。芯片温度在一个采集窗口内不可能剧烈波动，
+    # 极差过大说明读到了不属于这个数组的内存。
+    if hi - lo > SPREAD_MAX:
+        bad.append(f"窗口内极差过大：max-min={hi-lo:.2f} > {SPREAD_MAX}"
+                   f"（芯片温度不可能这样跳，疑似读到越界内存）")
     if n != WINDOW_TARGET and len(nums) >= WINDOW_TARGET:
         bad.append(f"窗口未填满：跑了 {len(nums)} 轮 n 仍为 {n}（应达 {WINDOW_TARGET}）")
 
