@@ -89,6 +89,7 @@ class Decision:
     why: str = ""
     note: str = ""
     raw: str = ""
+    infra_error: str = ""   # 非空 = 模型根本没answer（鉴权/配额/网络），别当成决策
 
 
 # 诊断节点的能力清单 —— 只读，不含任何会改变世界的工具。
@@ -133,6 +134,15 @@ def _parse(text: str) -> Decision:
     for name in ACTIONS:
         if name in text:
             return Decision(name, "（从文本推断）", "", text)
+    # ★ 在兜底之前先看是不是基础设施坏了。
+    # 原来这里直接回退到「改代码」，于是 OAuth 过期时闭环会拿着一句
+    # "Failed to authenticate..." 当决策，一路改三轮 0 处改动。
+    import fixer
+    infra = fixer.detect_infra_error(text)
+    if infra:
+        return Decision("升级给人", f"基础设施失败，模型没能作答：{infra[:120]}",
+                        "", text, infra_error=infra)
+
     # 最后兜底：改代码（保持旧行为，不让闭环卡死）
     return Decision("改代码", "（模型输出无法解析，回退到默认动作）", "", text)
 

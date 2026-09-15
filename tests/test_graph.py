@@ -112,6 +112,30 @@ check("prompt 要求先读源码再下硬件结论",
 check("prompt 交代了 n 的语义（防止从正常值里读出故障）",
       "滑动窗口已填充数" in _dg.PROMPT, True)
 
+print("⑨ 基础设施失败要跟「agent 没修好」分开（第四轮撞出来的）")
+import fixer as _fx
+check("认得出 OAuth 过期",
+      bool(_fx.detect_infra_error(
+          "Failed to authenticate: OAuth session expired and could not be refreshed")), True)
+check("认得出配额耗尽",
+      bool(_fx.detect_infra_error("Your credit balance is too low")), True)
+check("认得出连不上",
+      bool(_fx.detect_infra_error("ECONNREFUSED")), True)
+check("模型的正常回复不会被误判",
+      _fx.detect_infra_error("我把第 47 行的空指针改掉了"), "")
+check("空文本不误判", _fx.detect_infra_error(""), "")
+
+d = diagnose._parse("Failed to authenticate: OAuth session expired")
+check("诊断层不把鉴权错误当决策", d.action, "升级给人")
+check("并标记为基础设施失败", bool(d.infra_error), True)
+d2 = diagnose._parse("完全无关的输出")
+check("普通不可解析仍兜底到改代码（不误伤）", d2.action, "改代码")
+check("普通不可解析不标记基础设施失败", d2.infra_error, "")
+
+check("有 infra_error 时修复完不再回编译",
+      graph.after_fix({"infra_error": "OAuth..."}), "问人")
+check("正常修复完回编译", graph.after_fix({}), "编译")
+
 print()
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

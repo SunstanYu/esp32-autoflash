@@ -21,9 +21,22 @@ def load(path: str) -> dict:
 
 
 def metrics(results: list[dict]) -> dict:
-    done = [r for r in results if r.get("outcome")]
+    """算指标。
+
+    ★ 先把【基础设施失败】剔出去，再算任何比率。
+    第四轮评测跑到一半 OAuth 过期，SDK 把 "Failed to authenticate..." 当成
+    模型的正常回复返回，闭环连改三轮、每轮 0 处改动，五个编译类 case 全部
+    记成「agent 没修好」—— 编译类之前一直是 5/5。
+    **一次 token 过期就这样变成了 -33 个百分点。**
+
+    被测系统失败（判断错、改错）是数据；跑测试这套东西自己坏了是噪声。
+    噪声留在分母里，指标就没有意义了。
+    """
+    all_done = [r for r in results if r.get("outcome")]
+    infra = [r for r in all_done if r["outcome"] == "INFRA_ERROR"]
+    done = [r for r in all_done if r["outcome"] != "INFRA_ERROR"]
     if not done:
-        return {}
+        return {"基础设施失败": len(infra)} if infra else {}
     want_pass = [r for r in done if r["expect"] == "PASS"]
     want_ask = [r for r in done if r["expect"] == "ASK_HUMAN"]
     fixed = [r for r in want_pass if r["outcome"] == "PASS"]
@@ -37,6 +50,7 @@ def metrics(results: list[dict]) -> dict:
             actions[a] = actions.get(a, 0) + 1
     return {
         "总数": len(done),
+        "基础设施失败": len(infra),
         "行为正确": sum(1 for r in done if r.get("行为正确")),
         "该修好的": len(want_pass), "修好了": len(fixed),
         "该升级的": len(want_ask), "正确升级": len(escalated),
@@ -59,12 +73,18 @@ def pct(a: int, b: int) -> str:
 
 
 def render(m: dict, title: str, md: bool = False) -> str:
-    if not m:
-        return "（没有可用结果）"
+    if not m or "总数" not in m:
+        n = (m or {}).get("基础设施失败", 0)
+        return f"（本轮 {n} 个 case 全部是基础设施失败，没有可用数据）" if n \
+            else "（没有可用结果）"
     L = []
     h = "## " if md else ""
     L.append(f"{h}{title}")
     L.append("")
+    if m.get("基础设施失败"):
+        L.append(f"⚠️ 已剔除 {m['基础设施失败']} 个【基础设施失败】"
+                 f"（鉴权/配额/网络，不是 agent 的问题，不计入下列指标）")
+        L.append("")
     rows = [
         ("行为正确率", pct(m["行为正确"], m["总数"])),
         ("自动修复成功率", pct(m["修好了"], m["该修好的"])),

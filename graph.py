@@ -47,6 +47,7 @@ class S(TypedDict, total=False):
     fix_hint: str                # 给修复节点的线索
     fix_round: int               # 已修复轮次
     flash_retry: int             # 连接类烧录失败已重试几次（见 judge.judge_flash）
+    infra_error: str             # 非空 = 跑测试这套东西自己坏了（鉴权/配额/网络）
 
     # --- 决策相关（agent 自主性所在）---
     action: str                  # 诊断节点选的动作
@@ -161,9 +162,14 @@ async def n_diagnose(s: S) -> dict:
         reason=s.get("reason", ""), details=s.get("verdict_details", {}),
         fix_hint=s.get("fix_hint", ""), history=s.get("decisions", []),
         log=_log)
-    return {"action": d.action, "action_why": d.why, "action_note": d.note,
-            "decisions": [{"round": rnd, "action": d.action, "why": d.why,
-                           "reason_seen": s.get("reason", "")}]}
+    ret = {"action": d.action, "action_why": d.why, "action_note": d.note,
+           "decisions": [{"round": rnd, "action": d.action, "why": d.why,
+                          "reason_seen": s.get("reason", "")}]}
+    if d.infra_error:
+        ret.update({"infra_error": d.infra_error,
+                    "verdict": Verdict.ASK_HUMAN.value,
+                    "reason": f"基础设施失败（不是 agent 的问题）：{d.infra_error[:160]}"})
+    return ret
 
 
 async def n_lookup_docs(s: S) -> dict:
@@ -189,7 +195,14 @@ async def n_fix(s: S) -> dict:
         hint += f"\n\n【诊断环节的补充说明】\n{s['action_note']}"
     out = await fixer.fix(hint, log=_log)
     _log(f"   改了 {len(out['edits'])} 处")
-    return {"fix_round": rnd + 1, "rounds": [{"round": rnd, "fix": out}]}
+    ret = {"fix_round": rnd + 1, "rounds": [{"round": rnd, "fix": out}]}
+    # ★ 基础设施失败当场停：鉴权过期/配额耗尽/连不上，再跑多少轮都是 0 处改动，
+    # 而且会被记成「agent 没修好」，污染评测数字。
+    if out.get("基础设施失败"):
+        ret.update({"infra_error": out["基础设施失败"],
+                    "verdict": Verdict.ASK_HUMAN.value,
+                    "reason": f"基础设施失败（不是 agent 的问题）：{out['基础设施失败'][:160]}"})
+    return ret
 
 
 async def n_done(s: S) -> dict:
@@ -197,6 +210,9 @@ async def n_done(s: S) -> dict:
     if v == Verdict.PASS.value:
         msg = f"✅ PASS —— {s.get('reason')}"
         outcome = "PASS"
+    elif s.get("infra_error"):
+        msg = f"🔌 基础设施失败（非 agent 问题）—— {s.get('reason')}"
+        outcome = "INFRA_ERROR"
     else:
         msg = f"⏸ 需要人工介入 —— {s.get('reason')}"
         outcome = "ASK_HUMAN"
@@ -274,6 +290,17 @@ def after_diagnose(s: S) -> str:
     }.get(action, "修复")
 
 
+def after_fix(s: S) -> str:
+    """修完之后回去重编 —— 这就是闭环。
+
+    唯一的例外是【基础设施失败】：鉴权过期 / 配额耗尽 / 连不上模型。
+    那种情况再跑多少轮都是 0 处改动，只会白烧板子，还会被记成
+    「agent 没修好」写进评测数字。当场停下，并在 outcome 里标明是
+    基础设施问题，评测统计时可以整体剔除。
+    """
+    return "问人" if s.get("infra_error") else "编译"
+
+
 def after_lookup(s: S) -> str:
     """查完文档就去修代码（带着检索结果）。"""
     return "修复"
@@ -306,6 +333,7 @@ def build():
     g.add_conditional_edges("查文档", after_lookup, {"修复": "修复"})
     g.add_conditional_edges("再采数据", after_serial,
                             {"结束": "结束", "诊断": "诊断", "问人": "结束"})
-    g.add_edge("修复", "编译")          # 修完回去重编 —— 这就是闭环
+    g.add_conditional_edges("修复", after_fix,
+                            {"编译": "编译", "问人": "结束"})
     g.add_edge("结束", END)
     return g.compile()

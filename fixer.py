@@ -22,6 +22,38 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
 
 import config
 
+# ★ 基础设施失败的特征串（不是被测系统的失败，是跑测试这套东西自己坏了）
+#
+# 第四轮评测撞出来的：OAuth 过期后，SDK 把
+#   "Failed to authenticate: OAuth session expired and could not be refreshed"
+# 当成模型的正常文本回复返回。闭环分不出来，于是【连改三轮、每轮 0 处改动】，
+# 还白烧了板子，最后记成「agent 没修好」——
+# 一次 token 过期就这样被写进了评测数字里。
+#
+# 被测系统失败（agent 判断错、改错）是数据；基础设施失败（鉴权、配额、网络）
+# 是噪声。噪声必须当场停下并明确报出来，绝不能混进指标。
+INFRA_ERROR_MARKERS = (
+    "Failed to authenticate",
+    "OAuth session expired",
+    "Invalid API key",
+    "credit balance is too low",
+    "rate limit",
+    "Unable to connect",
+    "ECONNREFUSED",
+)
+
+
+def detect_infra_error(text: str) -> str:
+    """文本里有没有基础设施失败的特征。有就返回那句话，没有返回空串。"""
+    if not text:
+        return ""
+    low = text.lower()
+    for m in INFRA_ERROR_MARKERS:
+        if m.lower() in low:
+            return text.strip()[:300]
+    return ""
+
+
 # 唯一保留的护栏：模型有 Edit，所以要挡住它改判定规则和护栏本身
 PROTECTED_FILES = {"test_spec.md", "config.py", "judge.py", "graph.py",
                    "fixer.py", "mcp_tools.py", "run.py"}
@@ -89,4 +121,8 @@ async def fix(fix_hint: str, log=print) -> dict:
                                 "old": str((block.input or {}).get("old_string", ""))[:400],
                                 "new": str((block.input or {}).get("new_string", ""))[:400],
                             })
-    return {"edits": edits, "说明": " ".join(texts)[:800]}
+    joined = " ".join(texts)
+    infra = detect_infra_error(joined)
+    if infra and not edits:
+        log(f"    ⚠️ 基础设施失败（不是 agent 的问题）：{infra[:120]}")
+    return {"edits": edits, "说明": joined[:800], "基础设施失败": infra}

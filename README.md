@@ -150,7 +150,7 @@ eval/
   results/          评测结果（已 gitignore）
 tests/
   test_judge.py     判定逻辑 20 项
-  test_graph.py     状态机结构 36 项
+  test_graph.py     状态机结构 47 项
   test_backtrace.py backtrace 解析 13 项
   test_mcp_contract.py 跨仓库契约 13 项
 docs/          历史存档
@@ -208,6 +208,7 @@ class S(TypedDict, total=False):
 | `PASS` | 四条件全满足 | 结束 |
 | `AUTO_FIX` | 可自动修复(编译错/崩溃/缺关键字/数值异常) | 修复节点(带 `fix_hint`) |
 | `ASK_HUMAN` | 必须问人(烧录被拒绝/读串口失败/轮次超限/烧录重试到顶) | 结束 |
+| `INFRA_ERROR` | **跑测试这套东西自己坏了**(鉴权过期/配额耗尽/连不上模型) | 结束，且评测统计时整体剔除 |
 
 `fix_hint` 由判定层生成——修复节点拿到的是**已定位的问题 + 相关上下文**,
 而不是"你自己看看哪出错了"。判定层懂 `test_spec`,修复层只管改代码。
@@ -352,13 +353,13 @@ agent 问「这个寄存器怎么配」，答案在 TRM 里。
 
 ```bash
 .venv/bin/python tests/test_judge.py      # 判定逻辑 20 项
-.venv/bin/python tests/test_graph.py      # 状态机结构 36 项
+.venv/bin/python tests/test_graph.py      # 状态机结构 47 项
 .venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
 .venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
 .venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
 ```
 
-共 **82 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
+共 **93 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
 | 测什么 | 为什么值得测 |
@@ -369,6 +370,7 @@ agent 问「这个寄存器怎么配」，答案在 TRM 里。
 | 跨仓库契约 | 本仓库对 embedded-mcp 的假设（工具名、schema、授权边界）写死成断言 |
 | 烧录失败的三岔路 | 最容易被硬件抖动污染的一条路，必须守住 |
 | 诊断层的能力边界 | 「没给 Edit / 没给 Bash」写成断言，改坏了会立刻红 |
+| 基础设施失败识别 | 鉴权/配额/网络坏了必须当场停，不能记成「agent 没修好」 |
 
 ---
 
