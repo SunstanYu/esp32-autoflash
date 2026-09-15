@@ -46,7 +46,7 @@ class S(TypedDict, total=False):
     reason: str                  # 判定依据
     fix_hint: str                # 给修复节点的线索
     fix_round: int               # 已修复轮次
-    flash_retry: int             # 连接类烧录失败已重试几次（见 judge.judge_flash）
+    flash_fail: int              # 连接类烧录【已失败几次】（不是重试次数，见 judge_flash）
     infra_error: str             # 非空 = 跑测试这套东西自己坏了（鉴权/配额/网络）
 
     # --- 决策相关（agent 自主性所在）---
@@ -97,12 +97,12 @@ async def n_compile(s: S) -> dict:
 
 
 async def n_flash(s: S) -> dict:
-    retry = s.get("flash_retry", 0)
+    fails = s.get("flash_fail", 0)
     # 重试前先把板子从崩溃重启环里拽出来。用 nudge 不用 recover——
     # recover 会把 sketch 还原成 golden，那会抹掉 agent 刚做的修复。
-    if retry:
+    if fails:
         import recover_board
-        _log(f"\n[flash] 第 {retry} 次重试前，先把板子拽回可连状态…")
+        _log(f"\n[flash] 第 {fails} 次失败后重试，先把板子拽回可连状态…")
         recover_board.nudge(quiet=False)
 
     reason = f"第 {s.get('fix_round', 0)+1} 轮自动闭环：编译通过，烧录验证本轮改动"
@@ -116,11 +116,11 @@ async def n_flash(s: S) -> dict:
         # ★ 烧录失败时也要落一条记录。原来只有 n_read_serial 写 rounds，
         # 烧录一失败就跳过读串口，这一轮在评测数据里直接【消失】——
         # 第三轮排查 c04/r06 时就是因为这个，rounds 里全是 None。
-        out["flash_retry"] = retry + 1
+        out["flash_fail"] = fails + 1
         out["rounds"] = [{"round": s.get("fix_round", 0),
                           "compile": (s.get("compile_result") or {}).get("编译结果"),
                           "flash": "失败",
-                          "flash_retry": retry + 1,
+                          "flash_fail": fails + 1,
                           "verdict": j.verdict.value,
                           "reason": j.reason,
                           "checks": j.details}]
@@ -249,7 +249,7 @@ def after_flash(s: S) -> str:
         return "读串口"
     if s.get("verdict") == Verdict.ASK_HUMAN.value:
         return "问人"
-    if judge.check_flash_retry_limit(s.get("flash_retry", 0)):
+    if judge.check_flash_retry_limit(s.get("flash_fail", 0)):
         return "问人"
     return "诊断"
 
@@ -280,6 +280,11 @@ def after_diagnose(s: S) -> str:
     动作空间是代码给的，模型只能从五个里选——它编不出新动作，
     也不能直接执行，执行永远由下面的节点做。
     """
+    # ★ 总预算先查：不管模型选什么，决策次数用完就停。
+    # 没有这一道的话，总选「重烧一次」可以无限空转（fix_round 不涨、
+    # flash_retry 也不涨），只能靠 recursion_limit 兜底。
+    if judge.check_decision_budget(len(s.get("decisions", []))):
+        return "问人"
     action = s.get("action", "改代码")
     return {
         "改代码":   "修复",

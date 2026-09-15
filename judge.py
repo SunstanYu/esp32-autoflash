@@ -28,6 +28,7 @@ STATS_RE = re.compile(
 AVG_RANGE = (0.0, 85.0)                 # 芯片温度合理区间
 WINDOW_TARGET = 8                       # 滑动窗口应填满到 8
 MAX_FLASH_RETRY = 2                     # 连接类烧录失败最多重试几次（见 judge_flash）
+MAX_DECISIONS = 8                       # 诊断决策总次数上限（见 check_decision_budget）
 SPREAD_MAX = 15.0                       # 窗口内 max-min 上限（见 judge_serial 注释）
 CRASH_MARKERS = ("Guru Meditation", "panic", "abort()", "Backtrace")
 RESET_RE = re.compile(r"rst:0x[0-9a-fA-F]+")
@@ -252,9 +253,39 @@ def judge_serial(result: dict, fix_round: int,
                     {**checks, "最后一条STATS": last})
 
 
-def check_flash_retry_limit(n: int) -> bool:
-    """连接类烧录失败重试到顶了吗。到顶就别再试，交给人。"""
-    return n >= MAX_FLASH_RETRY
+def check_decision_budget(n: int) -> bool:
+    """诊断决策的总预算用完了吗。
+
+    ★ 端到端测试（tests/test_graph_e2e.py）抓出来的活性 bug。
+
+    原来的终止条件只数【修复轮次】。但诊断节点有五个动作，其中
+    「重烧一次」「再采数据」「查文档」都【不增加修复轮次】——
+    一个总选「重烧一次」的模型会让闭环这样空转：
+
+        烧录成功 → 串口不过 → 诊断 → 重烧一次 → 烧录成功 → 串口不过 → …
+
+    `fix_round` 不涨、`flash_retry` 也不涨（因为烧录是成功的），
+    所有终止条件都不触发，最后只能靠 LangGraph 的 recursion_limit 兜底。
+    看门狗兜住了，但那是最后一道防线，不该拿它当终止条件——
+    而且它报的错是「递归超限」，完全看不出发生了什么。
+
+    所以再加一道：**决策总次数**。不管选的是哪个动作都计数。
+    这才真正闭合了「终止条件全在代码里，模型绕不过」这句话。
+    """
+    return n >= MAX_DECISIONS
+
+
+def check_flash_retry_limit(fail_count: int) -> bool:
+    """连接类烧录重试到顶了吗。
+
+    参数是【已失败次数】，不是已重试次数——端到端测试抓出来的语义混淆：
+    原来写 `n >= MAX_FLASH_RETRY`，第一次失败就把计数器加到 1，
+    于是 MAX_FLASH_RETRY=2 实际只给了【1 次】重试。名字和行为对不上。
+
+    现在是：失败 1 次→重试，失败 2 次→重试，失败 3 次→停。
+    共 3 次尝试 = 1 次首发 + MAX_FLASH_RETRY 次重试。
+    """
+    return fail_count > MAX_FLASH_RETRY
 
 
 def check_round_limit(fix_round: int) -> Judgment | None:

@@ -154,6 +154,7 @@ tests/
   test_backtrace.py backtrace 解析 13 项
   test_mcp_contract.py 跨仓库契约 13 项
   test_rag.py       检索层 16 项
+  test_graph_e2e.py 端到端（假硬件+假模型）29 项
 docs/          历史存档
 docs_cache/    RAG 索引缓存（已 gitignore）
 ```
@@ -177,6 +178,20 @@ START → 状态 → 编译 ──成功──→ 烧录 ──成功──→ �
 **★ 诊断节点是 agent 自主性的唯一落点。** 失败不再只有"改代码"一条路——
 真实调试里，看到板子反复重启，工程师第一反应是先看清完整启动日志，
 而不是立刻动代码。
+
+**三道代码强制的终止条件**（模型一个都绕不过）：
+
+| 预算 | 上限 | 数什么 |
+| --- | --- | --- |
+| `MAX_FIX_ROUNDS` | 3 | 改代码的轮次 |
+| `MAX_FLASH_RETRY` | 2 | 连接类烧录**失败**次数（= 3 次尝试） |
+| `MAX_DECISIONS` | 8 | 诊断决策**总**次数，不管选哪个动作 |
+
+第三道是端到端测试抓出来的：前两道只数「改代码」和「烧录失败」，
+而「重烧一次」在烧录**成功**时既不增加修复轮次也不增加失败次数——
+一个总选「重烧一次」的模型可以无限空转，只能靠 `recursion_limit` 兜底。
+看门狗是最后一道防线，不该拿它当终止条件（而且它只会报「递归超限」，
+完全看不出发生了什么）。
 
 **烧录失败分三岔**(第三轮评测改出来的):
 
@@ -388,10 +403,11 @@ query 里的 "interrupt type" 就对不上。量化下来：**TRM 里 23% 的块
 .venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
 .venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
 .venv/bin/python tests/test_rag.py        # 检索层 16 项
+.venv/bin/python tests/test_graph_e2e.py  # 端到端 29 项（不要板子、不要鉴权）
 .venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
 ```
 
-共 **109 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
+共 **138 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
 | 测什么 | 为什么值得测 |
@@ -404,6 +420,7 @@ query 里的 "interrupt type" 就对不上。量化下来：**TRM 里 23% 的块
 | 诊断层的能力边界 | 「没给 Edit / 没给 Bash」写成断言，改坏了会立刻红 |
 | 基础设施失败识别 | 鉴权/配额/网络坏了必须当场停，不能记成「agent 没修好」 |
 | 检索层 | 目录行识别、关键词子串打分（克 PDF 粘连词） |
+| **端到端路由** | 真的跑 LangGraph，只把 MCP 和模型换成脚本化的假出口 |
 
 ---
 

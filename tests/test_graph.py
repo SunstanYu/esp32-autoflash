@@ -78,12 +78,12 @@ REJECT = {"flash_result": {"拒绝原因": "已达烧录预算上限"},
 check("被拒绝（预算/锁）→ 问人，重试没意义", graph.after_flash(REJECT), "问人")
 
 TRANSIENT = {"flash_result": {"烧录结果": "失败", "错误输出": "Device not configured"},
-             "verdict": Verdict.AUTO_FIX.value, "flash_retry": 1}
+             "verdict": Verdict.AUTO_FIX.value, "flash_fail": 1}
 check("连接类失败 → 进诊断，不是直接问人",
       graph.after_flash(TRANSIENT), "诊断")
 
-check("重试到顶 → 问人（上限由代码强制，模型绕不过）",
-      graph.after_flash({**TRANSIENT, "flash_retry": judge.MAX_FLASH_RETRY}), "问人")
+check("失败次数超过重试上限 → 问人（上限由代码强制，模型绕不过）",
+      graph.after_flash({**TRANSIENT, "flash_fail": judge.MAX_FLASH_RETRY + 1}), "问人")
 
 check("「重烧一次」派发回烧录节点",
       graph.after_diagnose({"action": "重烧一次"}), "烧录")
