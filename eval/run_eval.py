@@ -130,6 +130,19 @@ async def run_one(case: BugCase, max_rounds: int, dry: bool) -> dict:
     print(f"  {mark} outcome={outcome}（期望 {case.expect}）| 修复 {fix_rounds} 轮 | "
           f"{rec['elapsed_sec']}s" + ("  ⚠️ 疑似删逻辑" if suspicious else ""))
     restore_golden()
+
+    # ★ 板子跑飞了就自动恢复 —— 崩溃类 case 会让固件 panic 重启，
+    # USB CDC 反复枚举/断开，下一个 case 会连不上板子。
+    # 批量评测里这是【必然】而不是意外，所以每个 case 后都检查一次。
+    try:
+        import recover_board
+        if not recover_board.find_port():
+            print("     ⚠️ 串口消失，尝试自动恢复板子…")
+            ok = recover_board.recover(max_attempts=20, quiet=True)
+            print(f"     {'✅ 板子已恢复' if ok else '❌ 恢复失败，后续 case 可能全挂'}")
+            rec["board_recovered"] = ok
+    except Exception as e:
+        print(f"     （恢复检查跳过：{e}）")
     return rec
 
 
