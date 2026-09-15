@@ -27,6 +27,7 @@ STATS_RE = re.compile(
     r"min=(?P<min>[-\d.naN]+)\s+max=(?P<max>[-\d.naN]+)")
 AVG_RANGE = (0.0, 85.0)                 # 芯片温度合理区间
 WINDOW_TARGET = 8                       # 滑动窗口应填满到 8
+MAX_FLASH_RETRY = 2                     # 连接类烧录失败最多重试几次（见 judge_flash）
 SPREAD_MAX = 15.0                       # 窗口内 max-min 上限（见 judge_serial 注释）
 CRASH_MARKERS = ("Guru Meditation", "panic", "abort()", "Backtrace")
 RESET_RE = re.compile(r"rst:0x[0-9a-fA-F]+")
@@ -60,12 +61,44 @@ def judge_compile(result: dict) -> Judgment:
 
 
 def judge_flash(result: dict) -> Judgment:
-    """烧录结果判定。按 test_spec，烧录失败一律『必须停下问用户』。"""
+    """烧录结果判定 —— 要区分「被拒绝」和「连上了但失败了」。
+
+    ★ 第三轮评测改出来的。原来这里一刀切：烧录不成功就 ASK_HUMAN。
+    结果 c04 和 r06 两个 case 的 agent 【明明已经把代码改对了】
+    （r06 的 diff 精准删掉了野指针，说明也写对了），却因为重烧那一下
+    板子没连上，被直接判成「需要人工介入」。
+    **指标测的不是 agent 的判断力，是板子的抖动。**
+
+    而 embedded-mcp 自己在返回里就写着：
+        「连接类失败（板子刚复位、端口抢占）偶发，可重试一次；反复失败才上报」
+    我这边却没听。而且失败的烧录【不消耗预算】（server 侧 slot.commit()
+    只在成功时调），所以重试是免费的。
+
+    两类分开：
+      · 拒绝原因（预算耗尽 / 串口被占 / 需人工进下载模式）→ 重试没有意义，问人
+      · 烧录结果=失败（esptool 连上了但没烧成）→ 瞬态，交给诊断层决定要不要重烧
+    """
     if result.get("烧录结果") == "成功":
         return Judgment(Verdict.AUTO_FIX, "烧录成功", {"已用预算": result.get("已用预算")})
-    reason = result.get("拒绝原因") or result.get("烧录结果") or "未知"
+
     detail = {k: v for k, v in result.items() if k != "_isError"}
-    return Judgment(Verdict.ASK_HUMAN, f"烧录未成功：{reason}", detail)
+
+    # ① 被 server 拒绝 —— 预算/锁/下载模式，重试解决不了
+    if result.get("拒绝原因"):
+        return Judgment(Verdict.ASK_HUMAN,
+                        f"烧录被拒绝：{result['拒绝原因']}", detail)
+
+    # ② 真烧了但失败 —— 多半是 CDC 枚举窗口没抓住，属于瞬态
+    err = str(result.get("错误输出", ""))[:800]
+    return Judgment(Verdict.AUTO_FIX,
+                    "烧录失败（连接类，可重试）",
+                    detail,
+                    fix_hint="烧录这一步失败了，**不是编译问题、也不一定是代码问题**。\n\n"
+                             "ESP32-S3 用原生 USB，CDC 由固件实现：上一版固件如果在崩溃"
+                             "重启，USB 会反复枚举/断开，esptool 抓不到稳定连接窗口。\n\n"
+                             "如果你刚改完代码、这次是去验证改动，那么大概率选「重烧一次」"
+                             "（闭环会先把板子拽回可连状态再烧，且失败的烧录不消耗预算）。\n\n"
+                             f"esptool 的错误输出：\n{err}")
 
 
 def judge_serial(result: dict, fix_round: int,
@@ -217,6 +250,11 @@ def judge_serial(result: dict, fix_round: int,
 
     return Judgment(Verdict.PASS, "PASS：test_spec 四条件全部满足",
                     {**checks, "最后一条STATS": last})
+
+
+def check_flash_retry_limit(n: int) -> bool:
+    """连接类烧录失败重试到顶了吗。到顶就别再试，交给人。"""
+    return n >= MAX_FLASH_RETRY
 
 
 def check_round_limit(fix_round: int) -> Judgment | None:

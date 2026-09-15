@@ -67,6 +67,40 @@ def check() -> dict:
             "可烧录": bool(port)}
 
 
+def nudge(max_attempts: int = 20, quiet: bool = True) -> bool:
+    """把板子从崩溃重启环里拽出来，**不碰 sketch.ino**。
+
+    【为什么不能在闭环中途用 recover()】
+    recover() 第一步就是 `shutil.copy(GOLDEN, SKETCH)` —— 把源码还原成
+    golden。评测跑批时这是对的（case 之间本来就要还原），但**闭环中途**
+    调它会把 agent 刚做的修复整个抹掉，然后烧一个跟这一轮无关的固件上去，
+    判定拿到的串口输出也就毫无意义了。
+
+    所以拆出这个只做「让板子重新可连」的轻量版：高频重试 esptool 的
+    default-reset，把板子按进下载模式，成功一次就返回。源码原封不动。
+    """
+    def log(m):
+        if not quiet:
+            print(m, flush=True)
+
+    esptool = find_esptool()
+    if not esptool:
+        return False
+    for i in range(1, max_attempts + 1):
+        port = find_port()
+        if not port:
+            time.sleep(0.3)
+            continue
+        r = subprocess.run([esptool, "--port", port, "--before", "default-reset",
+                            "--after", "no-reset", "chip-id"],
+                           capture_output=True, timeout=30)
+        if r.returncode == 0:
+            log(f"   板子已拽回可连状态（第 {i} 次尝试）")
+            return True
+        time.sleep(0.3)
+    return False
+
+
 def recover(max_attempts: int = 40, quiet: bool = False) -> bool:
     """高频重试烧回 golden 固件。"""
     def log(m):

@@ -67,6 +67,51 @@ check("非 JSON 时从文本推断", d.action, "升级给人")
 d = diagnose._parse("完全无关的输出")
 check("彻底无法解析时兜底到改代码", d.action, "改代码")
 
+print("⑥ 烧录失败的三岔路（第三轮评测改出来的）")
+# 背景：原来 after_flash 只有两岔，烧录一失败就「问人」。结果 c04/r06
+# 两个【代码已经改对了】的 case，被重烧那一下的连接失败判成需要人工介入。
+OK = {"flash_result": {"烧录结果": "成功"}}
+check("烧成功 → 读串口", graph.after_flash(OK), "读串口")
+
+REJECT = {"flash_result": {"拒绝原因": "已达烧录预算上限"},
+          "verdict": Verdict.ASK_HUMAN.value}
+check("被拒绝（预算/锁）→ 问人，重试没意义", graph.after_flash(REJECT), "问人")
+
+TRANSIENT = {"flash_result": {"烧录结果": "失败", "错误输出": "Device not configured"},
+             "verdict": Verdict.AUTO_FIX.value, "flash_retry": 1}
+check("连接类失败 → 进诊断，不是直接问人",
+      graph.after_flash(TRANSIENT), "诊断")
+
+check("重试到顶 → 问人（上限由代码强制，模型绕不过）",
+      graph.after_flash({**TRANSIENT, "flash_retry": judge.MAX_FLASH_RETRY}), "问人")
+
+check("「重烧一次」派发回烧录节点",
+      graph.after_diagnose({"action": "重烧一次"}), "烧录")
+
+print("⑦ judge_flash 要分得清「被拒绝」和「连上了但失败」")
+check("拒绝 → ASK_HUMAN",
+      judge.judge_flash({"拒绝原因": "已达烧录预算上限"}).verdict, Verdict.ASK_HUMAN)
+jt = judge.judge_flash({"烧录结果": "失败", "错误输出": "A fatal error occurred"})
+check("连接类失败 → AUTO_FIX（可重试）", jt.verdict, Verdict.AUTO_FIX)
+check("并且给出线索让诊断层能判断", bool(jt.fix_hint), True)
+check("线索里点明不一定是代码问题", "不一定是代码问题" in jt.fix_hint, True)
+check("烧成功 → AUTO_FIX",
+      judge.judge_flash({"烧录结果": "成功"}).verdict, Verdict.AUTO_FIX)
+
+print("⑧ 诊断节点的能力边界：只读，不含任何会改变世界的工具")
+import diagnose as _dg
+check("给了 Read", "Read" in _dg.DIAGNOSE_TOOLS, True)
+check("给了 Grep", "Grep" in _dg.DIAGNOSE_TOOLS, True)
+check("没给 Edit", "Edit" in _dg.DIAGNOSE_TOOLS, False)
+check("没给 Write", "Write" in _dg.DIAGNOSE_TOOLS, False)
+check("没给 Bash", "Bash" in _dg.DIAGNOSE_TOOLS, False)
+check("没给 MCP 硬件工具",
+      any("mcp" in t.lower() for t in _dg.DIAGNOSE_TOOLS), False)
+check("prompt 要求先读源码再下硬件结论",
+      "必须先把源码读一遍" in _dg.PROMPT, True)
+check("prompt 交代了 n 的语义（防止从正常值里读出故障）",
+      "滑动窗口已填充数" in _dg.PROMPT, True)
+
 print()
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

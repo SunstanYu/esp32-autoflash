@@ -46,6 +46,7 @@ class S(TypedDict, total=False):
     reason: str                  # 判定依据
     fix_hint: str                # 给修复节点的线索
     fix_round: int               # 已修复轮次
+    flash_retry: int             # 连接类烧录失败已重试几次（见 judge.judge_flash）
 
     # --- 决策相关（agent 自主性所在）---
     action: str                  # 诊断节点选的动作
@@ -95,12 +96,34 @@ async def n_compile(s: S) -> dict:
 
 
 async def n_flash(s: S) -> dict:
+    retry = s.get("flash_retry", 0)
+    # 重试前先把板子从崩溃重启环里拽出来。用 nudge 不用 recover——
+    # recover 会把 sketch 还原成 golden，那会抹掉 agent 刚做的修复。
+    if retry:
+        import recover_board
+        _log(f"\n[flash] 第 {retry} 次重试前，先把板子拽回可连状态…")
+        recover_board.nudge(quiet=False)
+
     reason = f"第 {s.get('fix_round', 0)+1} 轮自动闭环：编译通过，烧录验证本轮改动"
     _log("\n[flash] 烧录…")
     r = await _mcp.flash(reason)
     j = judge.judge_flash(r)
     _log(f"   {j.reason}")
-    return {"flash_result": r, "verdict": j.verdict.value, "reason": j.reason}
+    out: dict = {"flash_result": r, "verdict": j.verdict.value,
+                 "reason": j.reason, "fix_hint": j.fix_hint}
+    if r.get("烧录结果") != "成功":
+        # ★ 烧录失败时也要落一条记录。原来只有 n_read_serial 写 rounds，
+        # 烧录一失败就跳过读串口，这一轮在评测数据里直接【消失】——
+        # 第三轮排查 c04/r06 时就是因为这个，rounds 里全是 None。
+        out["flash_retry"] = retry + 1
+        out["rounds"] = [{"round": s.get("fix_round", 0),
+                          "compile": (s.get("compile_result") or {}).get("编译结果"),
+                          "flash": "失败",
+                          "flash_retry": retry + 1,
+                          "verdict": j.verdict.value,
+                          "reason": j.reason,
+                          "checks": j.details}]
+    return out
 
 
 async def n_read_serial(s: S) -> dict:
@@ -194,7 +217,25 @@ def after_compile(s: S) -> str:
 
 
 def after_flash(s: S) -> str:
-    return "读串口" if s.get("flash_result", {}).get("烧录结果") == "成功" else "问人"
+    """烧录之后去哪。
+
+    ★ 第三轮评测改的。原来一行：成功→读串口，否则→问人。
+    于是 c04/r06 两个【代码已经改对了】的 case，被重烧那一下的连接失败
+    判成「需要人工介入」——指标测到的是板子抖动，不是 agent 的判断力。
+
+    现在分三岔：
+      · 成功 → 读串口
+      · 被拒绝（预算/锁/下载模式）→ 问人，重试没有意义
+      · 连接类失败 → 进诊断，让模型决定是「重烧一次」还是别的
+        （重试上限仍由代码强制，模型绕不过）
+    """
+    if s.get("flash_result", {}).get("烧录结果") == "成功":
+        return "读串口"
+    if s.get("verdict") == Verdict.ASK_HUMAN.value:
+        return "问人"
+    if judge.check_flash_retry_limit(s.get("flash_retry", 0)):
+        return "问人"
+    return "诊断"
 
 
 def after_serial(s: S) -> str:
@@ -255,7 +296,7 @@ def build():
     g.add_conditional_edges("编译", after_compile,
                             {"烧录": "烧录", "诊断": "诊断", "问人": "结束"})
     g.add_conditional_edges("烧录", after_flash,
-                            {"读串口": "读串口", "问人": "结束"})
+                            {"读串口": "读串口", "诊断": "诊断", "问人": "结束"})
     g.add_conditional_edges("读串口", after_serial,
                             {"结束": "结束", "诊断": "诊断", "问人": "结束"})
     # ★ 诊断的五个出口 —— 失败不再只有「改代码」一条路

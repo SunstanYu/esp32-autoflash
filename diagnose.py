@@ -28,6 +28,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
                               ClaudeSDKClient, TextBlock)
 
 import config
+import judge
 
 # ─────────────────────────── 动作菜单（模型只能从这里选）
 ACTIONS = {
@@ -39,8 +40,8 @@ ACTIONS = {
               "适用于：涉及具体外设寄存器配置、API 用法不确定。",
     "重烧一次": "不改代码，重新烧录一次。适用于：怀疑上次烧录没生效、"
                 "或板子状态异常（注意：会消耗烧录预算）。",
-    "升级给人": "停下来交给人。适用于：判断这不是代码能修的问题"
-                "（接线、供电、硬件损坏），或连续尝试无进展。",
+    "升级给人": "停下来交给人。适用于：【读过源码之后】确认代码没问题，"
+                "现象只能由硬件/接线/供电/环境解释；或连续尝试无进展。",
 }
 
 PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
@@ -67,9 +68,18 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
    {{"action": "动作名", "why": "一句话理由", "note": "给下一环节的补充信息（可省略）"}}
 2. action 必须是上面五个之一，一字不差。
 3. 不要选「改代码」仅仅因为它是默认选项 —— 如果信息不足，先「再采数据」；
-   如果涉及寄存器/API 用法不确定，先「查文档」；
-   如果判断这不是代码能修的（读数恒 0/NaN、疑似接线），直接「升级给人」。
-4. 已经改了 {fix_round} 轮还没好，说明思路可能不对，考虑换个动作。
+   如果涉及寄存器/API 用法不确定，先「查文档」。
+4. 【归因必须先取证】你有 Read/Grep/Glob，可以直接读 `sketch/sketch.ino`。
+   在说「这不是代码问题」之前，**必须先把源码读一遍**。
+   - 源码里能找到会产生该现象的写法（野指针写入、越界写、返回值被写死成
+     常量、除零、循环没推进）→ 这就是代码问题，选「改代码」。
+   - 源码看下来是对的，现象却不对 → 才是硬件/接线/环境问题，选「升级给人」。
+   **不要只凭串口现象就断言硬件故障** —— 代码把数据写坏和传感器坏了，
+   在串口上可以长得一模一样。
+5. 【别从正常值里读出故障】`STATS n=<N>` 的 N 是滑动窗口已填充数，上限就是
+   窗口大小（{window}）。填满之后 N 一直等于 {window} 是**正常**的，不是停滞。
+   只有 N 长期小于 {window} 且不增长，才说明采样循环没在推进。
+6. 已经改了 {fix_round} 轮还没好，说明思路可能不对，考虑换个动作。
 """
 
 
@@ -81,14 +91,29 @@ class Decision:
     raw: str = ""
 
 
+# 诊断节点的能力清单 —— 只读，不含任何会改变世界的工具。
+#
+# 【为什么不是 tools=[]】
+# 第一版给的是「什么都不给」，理由是「它只做决策不执行」。第三轮评测证明
+# 这条界划错了位置：r01（空指针把数据写成 0）和 h01（传感器恒返回 0）
+# 在串口上【完全同构】，只看串口输出，这两个期望相反的 case 在信息论意义上
+# 不可区分 —— 不是模型不够聪明，是判据根本不在它能看到的数据里。
+#
+# 归因必须有证据来源。所以给只读：
+#     Read/Grep/Glob  ✅  看得见 sketch.ino，才谈得上判断「是不是代码写坏的」
+#     Edit/Write      ❌  改代码是「修复」节点的职责
+#     Bash            ❌  能绕过一切护栏
+#     MCP 硬件工具    ❌  有副作用、有预算，必须由 LangGraph 节点调
+#
+# 边界仍然成立：诊断层【只看不动】，所有会改变世界的动作还在代码手里。
+DIAGNOSE_TOOLS = ["Read", "Grep", "Glob"]
+
+
 def _options() -> ClaudeAgentOptions:
-    # 诊断节点【不给任何工具】—— 它只做决策，不执行。
-    # 执行由 LangGraph 的对应节点做，这样每个动作都在代码的掌控下。
     return ClaudeAgentOptions(
         cwd=config.PROJECT_ROOT,
-        tools=[],
-        allowed_tools=[],
-        permission_mode="default",
+        allowed_tools=list(DIAGNOSE_TOOLS),
+        permission_mode="acceptEdits",   # 只读工具，无 Edit 可接受
         model=config.AGENT_MODEL,
     )
 
@@ -130,6 +155,7 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
         fix_round=fix_round, max_rounds=max_rounds, reason=reason,
         details=json.dumps(details, ensure_ascii=False)[:600],
         history_block=hist, fix_hint=(fix_hint or "（无）")[:2500],
+        window=judge.WINDOW_TARGET,
         actions=actions_txt)
 
     texts: list[str] = []
