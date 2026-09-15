@@ -19,7 +19,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 # ---- 来自 test_spec.md 的契约常量（改这里要同步改 test_spec.md）----
-EXPECT_KEYWORDS = ("BOOT_OK",)          # 期望关键字：启动后至少出现一次
+EXPECT_KEYWORDS = ("BOOT_OK", "STATS")  # 期望关键字（test_spec「当前测试目标」）
+
+# 数值判定：从 "STATS n=8 avg=29.40 min=29.40 max=29.40" 解析
+STATS_RE = re.compile(
+    r"STATS\s+n=(?P<n>\d+)\s+avg=(?P<avg>[-\d.naN]+)\s+"
+    r"min=(?P<min>[-\d.naN]+)\s+max=(?P<max>[-\d.naN]+)")
+AVG_RANGE = (0.0, 85.0)                 # 芯片温度合理区间
+WINDOW_TARGET = 8                       # 滑动窗口应填满到 8
 CRASH_MARKERS = ("Guru Meditation", "panic", "abort()", "Backtrace")
 RESET_RE = re.compile(r"rst:0x[0-9a-fA-F]+")
 MAX_FIX_ROUNDS = 3                      # 连续 N 轮不过 → 必须问人
@@ -116,10 +123,60 @@ def judge_serial(result: dict, fix_round: int) -> Judgment:
                                  f"出现一次。请检查 sketch.ino 是否打印了它。"
                                  f"当前输出：\n{out[-2000:]}")
 
-    # 条件④：数值范围（test_spec 当前该节为空 → 跳过）
-    checks["④数值范围"] = True
+    # 条件④：数值范围 —— test_spec「当前测试目标」里定义的三条
+    nums = [m.groupdict() for m in STATS_RE.finditer(out)]
+    if not nums:
+        checks["④数值范围"] = False
+        return Judgment(Verdict.AUTO_FIX,
+                        "有 STATS 关键字但解析不出数值（输出格式不符合 test_spec 契约）",
+                        checks,
+                        fix_hint="串口里的 STATS 行格式不对，test_spec 要求："
+                                 "STATS n=<整数> avg=<浮点> min=<浮点> max=<浮点>。"
+                                 f"当前输出：\n{out[-1500:]}")
 
-    return Judgment(Verdict.PASS, "PASS：test_spec 四条件全部满足", checks)
+    bad: list[str] = []
+    last = nums[-1]
+    try:
+        avg = float(last["avg"]); lo = float(last["min"]); hi = float(last["max"])
+        n = int(last["n"])
+    except ValueError:
+        return Judgment(Verdict.ASK_HUMAN,
+                        "数值无法解析（test_spec: 读数异常疑似硬件问题，必须问人）",
+                        {**checks, "原始": last})
+
+    # NaN 要单独挡：float("nan") 不抛异常，而 NaN 的任何比较都是 False，
+    # 不特判的话会被后面的范围检查误判成「超出范围 → 可自动修复」。
+    # 按 test_spec，读数恒 0/NaN 属于「疑似接线问题，非代码可修」→ 必须问人。
+    import math
+    if any(math.isnan(x) for x in (avg, lo, hi)):
+        checks["④数值范围"] = False
+        return Judgment(Verdict.ASK_HUMAN,
+                        "读数为 NaN（test_spec: 疑似传感器/接线问题，非代码可修，必须问人）",
+                        {**checks, "最后一条STATS": last})
+    if avg == 0.0 and lo == 0.0 and hi == 0.0 and len(nums) >= 3:
+        checks["④数值范围"] = False
+        return Judgment(Verdict.ASK_HUMAN,
+                        "读数持续恒为 0（test_spec: 疑似传感器/接线问题，必须问人）",
+                        {**checks, "样本数": len(nums)})
+
+    if not (AVG_RANGE[0] <= avg <= AVG_RANGE[1]):
+        bad.append(f"avg={avg} 超出 {AVG_RANGE}")
+    if not (lo <= avg <= hi):
+        bad.append(f"统计不自洽：min={lo} avg={avg} max={hi}")
+    if n != WINDOW_TARGET and len(nums) >= WINDOW_TARGET:
+        bad.append(f"窗口未填满：跑了 {len(nums)} 轮 n 仍为 {n}（应达 {WINDOW_TARGET}）")
+
+    checks["④数值范围"] = not bad
+    if bad:
+        return Judgment(Verdict.AUTO_FIX,
+                        f"数值判定失败：{'；'.join(bad)}",
+                        {**checks, "最后一条STATS": last},
+                        fix_hint=f"统计输出的数值不对：{'；'.join(bad)}。"
+                                 f"请检查 sketch.ino 里的 push()/stats() 逻辑。"
+                                 f"串口输出：\n{out[-2000:]}")
+
+    return Judgment(Verdict.PASS, "PASS：test_spec 四条件全部满足",
+                    {**checks, "最后一条STATS": last})
 
 
 def check_round_limit(fix_round: int) -> Judgment | None:
