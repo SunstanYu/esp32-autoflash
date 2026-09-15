@@ -132,6 +132,8 @@ run.py         入口：建 MCP 连接 → 跑图 → 落 runs/<id>.json
 graph.py       ★ LangGraph 状态机（9 节点 + 条件边 + 终止条件）
 diagnose.py    ★ 诊断决策节点（agent 自主性所在：五个动作里选一个）
 docs_rag.py    ESP32-S3 TRM/datasheet 检索（「查文档」动作的后端）
+backtrace.py   ★ backtrace 十六进制地址 → 源码文件:行号
+recover_board.py  板子跑飞时的自动恢复
 judge.py       ★ test_spec.md 判定规则的纯代码实现
 mcp_tools.py   embedded-mcp 封装（把 MCP 协议隔离在这一层）
 fixer.py       ★ 唯一调模型处，能力削到 Read/Edit
@@ -149,6 +151,7 @@ eval/
 tests/
   test_judge.py     判定逻辑 19 项
   test_graph.py     状态机结构 19 项
+  test_backtrace.py backtrace 解析 13 项
 docs/          历史存档
 docs_cache/    RAG 索引缓存（已 gitignore）
 ```
@@ -205,6 +208,55 @@ STATS n=<N> avg=<F> min=<F> max=<F>       每秒一次的窗口统计
 - **输出可判定数值** → `test_spec` 的数值范围判定能真正生效
 - **不接外设** → 读数稳定可复现。接传感器会引入环境噪声,同一 bug 跑两次结果不同,
   评测数字就不可信;而核心卖点(崩溃 → backtrace → 定位源码)根本不需要外设
+
+---
+
+## Backtrace 解析（诊断的关键一环）
+
+固件崩溃时串口吐出的是一串十六进制地址：
+
+```
+Guru Meditation Error: Core 1 panic'ed (StoreProhibited)
+Backtrace: 0x420015a3:0x3fceb2f0 0x42001621:0x3fceb310 ...
+```
+
+**对模型来说这是无意义的。** 多数人做到「把串口日志喂给模型」就停了，
+而模型看着这串地址只能瞎猜。
+
+`backtrace.py` 用 `addr2line` + 编译产物的 `.elf` 解析后：
+
+```
+Backtrace（已解析为源码位置）:
+  ★ #0  stats() at sketch.ino:47
+  ★ #1  loop() at sketch.ino:72
+    #2  panic_print_registers at panic_arch.c:38
+★ 标记的是你的代码，优先看这几帧。
+```
+
+> **诊断准确率差两个量级**——模型从"猜哪里崩了"变成"知道崩在第 47 行"。
+
+自动发现工具链（Xtensa / RISC-V 都覆盖）、自动定位 `.elf`、
+标出属于用户代码的帧。解析失败返回可读原因而非抛异常——它是诊断辅助，
+不该让闭环崩掉。
+
+---
+
+## 板子自动恢复
+
+```bash
+.venv/bin/python recover_board.py --check    # 看状态
+.venv/bin/python recover_board.py            # 救板子
+```
+
+**为什么需要**：ESP32-S3 的 USB CDC 由**固件自己实现**。固件 panic 反复重启时，
+CDC 不断枚举/断开，`/dev/cu.*` 时有时无，esptool 报 `Device not configured`。
+批量评测注入崩溃类 bug 时，**这是必然而非意外**。
+
+**策略不是"等它稳定"，而是高频重试抓瞬间窗口**——CDC 每次重新枚举都有
+几百毫秒可用。关键是先用 `esptool --before default-reset` 把板子从崩溃循环里
+按出来，arduino-cli 才接得上。
+
+已接进 `eval/run_eval.py`：每个 case 跑完检查串口，没了就自动恢复。
 
 ---
 
@@ -276,8 +328,9 @@ agent 问「这个寄存器怎么配」，答案在 TRM 里。
 ## 测试
 
 ```bash
-.venv/bin/python tests/test_judge.py     # 判定逻辑 19 项，秒级
-.venv/bin/python tests/test_graph.py     # 状态机结构 19 项，秒级
+.venv/bin/python tests/test_judge.py      # 判定逻辑 19 项
+.venv/bin/python tests/test_graph.py      # 状态机结构 19 项
+.venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
 ```
 
 真机评测要十几分钟，不可能每次改动都跑，所以核心资产（判定确定性、
