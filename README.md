@@ -152,6 +152,7 @@ tests/
   test_judge.py     判定逻辑 19 项
   test_graph.py     状态机结构 19 项
   test_backtrace.py backtrace 解析 13 项
+  test_mcp_contract.py 跨仓库契约 13 项
 docs/          历史存档
 docs_cache/    RAG 索引缓存（已 gitignore）
 ```
@@ -331,10 +332,19 @@ agent 问「这个寄存器怎么配」，答案在 TRM 里。
 .venv/bin/python tests/test_judge.py      # 判定逻辑 19 项
 .venv/bin/python tests/test_graph.py      # 状态机结构 19 项
 .venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
+.venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
+.venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
 ```
 
-真机评测要十几分钟，不可能每次改动都跑，所以核心资产（判定确定性、
-「失败有多条出路」）需要秒级测试兜底。
+共 **64 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
+所以核心资产需要秒级测试兜底：
+
+| 测什么 | 为什么值得测 |
+| --- | --- |
+| 判定确定性 | 判定层是纯代码，同样输入必须同样结论——这是评测可复现的前提 |
+| 失败有多条出路 | 「从工作流到 agent」这一刀的本质，回归了就白改了 |
+| backtrace 解析 | 不需要真崩溃就能测，用固定的 panic 文本当夹具 |
+| 跨仓库契约 | 本仓库对 embedded-mcp 的假设（工具名、schema、授权边界）写死成断言 |
 
 ---
 
