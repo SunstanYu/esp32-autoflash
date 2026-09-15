@@ -366,10 +366,16 @@ query 里的 "interrupt type" 就对不上。量化下来：**TRM 里 23% 的块
 `eval/` 下是 bug 注入评测——**这是这个项目和「用 Claude Code 调板子」的
 唯一实质差别**：没有数字，它就只是个复杂点的调试脚本。
 
+**起飞前检查**：`run_eval.py` 会先做一次最小模型调用确认鉴权。
+调不通就直接退出——2026-09-15 有一轮因为 OAuth 中途过期，
+15 个 case 空转一小时、白烧板子，产出的全是「agent 没修好」这种假数据。
+几秒的检查换一小时不白烧。中途连续 2 个 `INFRA_ERROR` 也会熔断。
+
 ```bash
 .venv/bin/python eval/run_eval.py              # 跑全部
 .venv/bin/python eval/run_eval.py --dry        # 只验证注入，不碰硬件
 .venv/bin/python eval/report.py --compare      # 对比最近两次
+.venv/bin/python eval/report.py --history      # 所有轮次一张表
 ```
 
 **15 个有效 case**（另有 3 个评测发现无效已停用），四类：

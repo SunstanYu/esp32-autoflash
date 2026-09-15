@@ -146,12 +146,42 @@ async def run_one(case: BugCase, max_rounds: int, dry: bool) -> dict:
     return rec
 
 
+async def preflight() -> str:
+    """起飞前检查：模型调不调得通。
+
+    ★ 2026-09-15 第四轮的教训。OAuth 过期时，闭环的每个 case 都会
+    空转到上限、白烧板子，15 个 case 跑一小时，产出的全是
+    「agent 没修好」这种假数据。而这一切【在第一个 case 之前就可以知道】。
+
+    一次最小调用，几秒，换一小时不白烧。
+    """
+    try:
+        from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
+                                      ClaudeSDKClient, TextBlock)
+        import fixer
+        texts = []
+        opts = ClaudeAgentOptions(allowed_tools=[], model=config.AGENT_MODEL)
+        async with ClaudeSDKClient(options=opts) as c:
+            await c.query("回答一个字：好")
+            async for m in c.receive_response():
+                if isinstance(m, AssistantMessage):
+                    for b in m.content:
+                        if isinstance(b, TextBlock):
+                            texts.append(b.text)
+        joined = " ".join(texts)
+        return fixer.detect_infra_error(joined)
+    except Exception as e:
+        return f"模型调用异常：{e}"
+
+
 async def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", nargs="*", help="只跑这些 case id（前缀匹配）")
     ap.add_argument("--category", help="只跑某一类：compile/runtime/behavior/hardware")
     ap.add_argument("--max-rounds", type=int, default=3)
     ap.add_argument("--dry", action="store_true", help="只编译验证注入，不碰硬件")
+    ap.add_argument("--skip-preflight", action="store_true",
+                    help="跳过起飞前的模型连通性检查（不建议）")
     a = ap.parse_args()
 
     cases = ALL
@@ -164,13 +194,37 @@ async def main() -> int:
 
     print(f"=== bug 注入评测：{len(cases)} 个 case"
           f"{'（dry：只编译不碰硬件）' if a.dry else ''} ===")
+
+    if not a.dry and not a.skip_preflight:
+        print("起飞前检查：模型调不调得通…", end=" ", flush=True)
+        err = await preflight()
+        if err:
+            print("❌")
+            print(f"\n  {err}\n")
+            print("  模型现在调不通，跑下去每个 case 都会空转到上限、白烧板子，")
+            print("  产出的全是假数据。先解决鉴权（`claude login`）再跑。")
+            print("  确实要跑可以加 --skip-preflight。")
+            return 2
+        print("✅")
     EVAL_RUNS.mkdir(parents=True, exist_ok=True)
     session = datetime.now().strftime("%Y%m%d-%H%M%S")
     results = []
     try:
+        infra_streak = 0
         for c in cases:
             try:
-                results.append(await run_one(c, a.max_rounds, a.dry))
+                rec = await run_one(c, a.max_rounds, a.dry)
+                results.append(rec)
+                # 连续两个基础设施失败 = 中途挂了（比如 token 跑到一半过期）。
+                # 继续跑只是接着白烧板子、接着产假数据。
+                if rec.get("outcome") == "INFRA_ERROR":
+                    infra_streak += 1
+                    if infra_streak >= 2:
+                        print("\n  ⛔ 连续 2 个 case 基础设施失败（模型调不通），"
+                              "中止本轮 —— 继续跑只会产假数据。")
+                        break
+                else:
+                    infra_streak = 0
             except Exception as e:
                 print(f"  💥 {c.id} 跑挂了: {e}")
                 results.append({"case": c.id, "category": c.category,

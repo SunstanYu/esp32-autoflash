@@ -129,6 +129,8 @@ def main() -> int:
     ap.add_argument("--compare", action="store_true", help="对比最近两次")
     ap.add_argument("--md", action="store_true", help="输出 markdown")
     ap.add_argument("--file", help="指定结果文件")
+    ap.add_argument("--history", action="store_true",
+                    help="所有轮次一张表（横向看演进，不只比最近两次）")
     a = ap.parse_args()
 
     files = sorted(glob.glob(str(RESULTS / "*.json")), key=os.path.getmtime, reverse=True)
@@ -139,6 +141,45 @@ def main() -> int:
     if a.file:
         d = load(a.file)
         print(render(metrics(d["results"]), f"评测 {d['session']}", a.md)); return 0
+
+    if a.history:
+        rows = []
+        for f in sorted(files, key=os.path.getmtime):      # 按时间正序
+            d = load(f)
+            m = metrics(d["results"])
+            if not m or "总数" not in m:
+                continue
+            rows.append((d["session"], m))
+        if not rows:
+            print("没有可用的评测结果"); return 1
+
+        def p(num, den):
+            return f"{num/den*100:.0f}%" if den else "—"
+
+        sep = "| --- " * 6 + "|" if a.md else ""
+        head = ("| 轮次 | case 数 | 行为正确率 | 自动修复成功率 | 误修复率 | 升级准确率 |"
+                if a.md else
+                f"  {'轮次':<18}{'case':>5}{'正确率':>9}{'修复率':>9}{'误修复':>9}{'升级':>9}")
+        print("## 各轮评测（比率才可比，case 数不同）" if a.md else
+              "各轮评测（比率才可比，case 数不同）：")
+        print()
+        print(head)
+        if sep:
+            print(sep)
+        for sess, m in rows:
+            bad = m["该修好的"] - m["修好了"]
+            cells = [sess, str(m["总数"]), p(m["行为正确"], m["总数"]),
+                     p(m["修好了"], m["该修好的"]), p(bad, m["该修好的"]),
+                     p(m["正确升级"], m["该升级的"])]
+            if a.md:
+                print("| " + " | ".join(cells) + " |")
+            else:
+                print(f"  {cells[0]:<18}{cells[1]:>5}{cells[2]:>9}"
+                      f"{cells[3]:>9}{cells[4]:>9}{cells[5]:>9}")
+        print()
+        print("⚠️ 每轮的 case 集合不完全相同（评测过程中证伪并停用过 3 个用例），")
+        print("   所以只看比率、不看绝对数；且 n≈15，一个 case ≈ 6.7 个百分点。")
+        return 0
 
     if a.compare and len(files) >= 2:
         new, old = load(files[0]), load(files[1])
