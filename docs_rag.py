@@ -32,6 +32,30 @@ _SECTION = re.compile(r"^\d+\.\d+(?:\.\d+)*\s", re.MULTILINE)
 MAX_CHARS = 1500
 TOP_K = 4
 
+# ─── 混合检索的权重（检索评测驱动出来的，见 eval/run_rag_eval.py）
+#
+# 【为什么不能只靠 embedding】
+# PDF 抽取会把空格吃掉：TRM 里 23% 的块含粘连词，
+#     "GPIO_PINn_INT_TYPE Interrupttypeselection. 0: GPIOinterruptdisabl..."
+#                          ^^^^^^^^^^^^^^^^^^^^^      ^^^^^^^^^^^^^^^^^
+# 分词器把 "Interrupttypeselection" 当成一个没见过的词，
+# query 里的 "interrupt type" 就对不上了 —— 第一版评测里
+# gpio-interrupt 这条 top-5 全军覆没，而真值块就在库里。
+#
+# 关键词打分用【子串】匹配，粘连对子串完全无害：
+# "interrupt" 就是 "Interrupttypeselection" 的子串。
+# 而寄存器名（GPIO_PINn_INT_TYPE）带下划线，本来就不会被粘连破坏。
+# 两者互补：语义找得到「意思相近」，子串找得到「名字对得上」。
+# 权重不是拍脑袋定的：0.0~1.0 扫了一遍（见 vault「文档检索RAG集成」）。
+# 0.8:0.2 最好，且 0.2~0.4 是一段平台而不是刀尖——说明不是过拟合到某个魔数。
+# 两端都更差（纯向量 14/18、纯关键词 13/18）说明两个分量都真的在贡献。
+# ⚠️ 诚实说明：权重是在这同一套 18 条上调的，n 太小，有过拟合风险。
+VEC_WEIGHT = 0.8
+KW_WEIGHT = 0.2
+_STOP = {"the", "a", "an", "of", "for", "to", "and", "or", "in", "on", "is",
+         "how", "what", "its", "with", "configure", "configuration", "register",
+         "registers", "set", "setting"}
+
 _model = None
 _chunks: list[dict] | None = None
 _vecs = None
@@ -135,12 +159,34 @@ def _load() -> tuple[list[dict], object]:
     return _chunks, _vecs
 
 
+def _keywords(query: str) -> list[str]:
+    """从 query 里取出有判别力的词。停用词表刻意包含 register/configure——
+    手册里几乎每块都有这两个词，留着只会把所有块的分数一起抬高。"""
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_]{2,}", query)
+    return [w.lower() for w in words if w.lower() not in _STOP]
+
+
+def _kw_scores(chunks: list[dict], kws: list[str]):
+    """每块命中了几个关键词（子串，大小写不敏感）→ 归一化到 [0,1]。"""
+    import numpy as np
+    if not kws:
+        return np.zeros(len(chunks))
+    lows = [c.get("_low") or c["text"].lower() for c in chunks]
+    for c, lo in zip(chunks, lows):
+        c["_low"] = lo                      # 缓存，别每次 lower() 两千块
+    return np.array([sum(1 for w in kws if w in lo) / len(kws) for lo in lows])
+
+
 def search(query: str, k: int = TOP_K) -> list[dict]:
+    """混合检索：语义相似度 × 0.7 + 关键词子串命中率 × 0.3。"""
     chunks, vecs = _load()
     qv = _model.encode([query], normalize_embeddings=True)[0]
     sims = vecs @ qv
-    top = sims.argsort()[::-1][:k]
-    return [{"score": float(sims[i]), "source": chunks[i]["source"],
+    kw = _kw_scores(chunks, _keywords(query))
+    mixed = VEC_WEIGHT * sims + KW_WEIGHT * kw
+    top = mixed.argsort()[::-1][:k]
+    return [{"score": float(mixed[i]), "语义": round(float(sims[i]), 3),
+             "关键词": round(float(kw[i]), 3), "source": chunks[i]["source"],
              "text": chunks[i]["text"]} for i in top]
 
 

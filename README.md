@@ -153,6 +153,7 @@ tests/
   test_graph.py     状态机结构 47 项
   test_backtrace.py backtrace 解析 13 项
   test_mcp_contract.py 跨仓库契约 13 项
+  test_rag.py       检索层 16 项
 docs/          历史存档
 docs_cache/    RAG 索引缓存（已 gitignore）
 ```
@@ -305,12 +306,42 @@ agent 问「这个寄存器怎么配」，答案在 TRM 里。
    还产生 NaN——同一个东西在三个环节各坑一次
    → **在最上游整段剔除**，一次清理三个问题全消失
 
-实测：剔除 974 行目录，2154 个块；GPIO / 看门狗 / 温度传感器三个查询
-全部命中正确章节，无目录页混入。
+实测：剔除 974 行目录，2154 个块。
+
+### 第四个坑（检索评测撞出来的）：PDF 把空格吃掉了
+
+建完索引不能算完，得量化检索质量。`eval/run_rag_eval.py` 用 18 条
+真实调试问题测 Hit@k——**判据是客观的**：命中块里必须出现该问题的
+事实串（寄存器名这类唯一且不会同义改写的东西），不让模型当裁判。
+
+第一版跑出来 `gpio-interrupt` 一条 top-5 全军覆没，但真值块明明在库里：
+
+```
+GPIO_PINn_INT_TYPE Interrupttypeselection. 0: GPIOinterruptdisabled
+                   ^^^^^^^^^^^^^^^^^^^^^^      ^^^^^^^^^^^^^^^^^^^
+```
+
+**PDF 抽取丢空格**，分词器把 `Interrupttypeselection` 当成一个没见过的词，
+query 里的 "interrupt type" 就对不上。量化下来：**TRM 里 23% 的块有这毛病**。
+
+修法：**混合检索**（语义 × 0.8 + 关键词子串命中率 × 0.2）。
+关键词用**子串**匹配，粘连对它完全无害——`interrupt` 就是
+`Interrupttypeselection` 的子串；而寄存器名带下划线，本来就不会被粘连破坏。
+
+| 指标 | 纯向量 | **混合** |
+| --- | --- | --- |
+| Hit@1 | 78% (14/18) | **94%** (17/18) |
+| Hit@3 | 94% (17/18) | **100%** (18/18) |
+| MRR | 0.852 | **0.972** |
+
+权重扫过一遍（0.0→1.0），0.2 附近是一段**平台不是刀尖**；
+两端都更差（纯向量 14/18、纯关键词 13/18），说明两个分量都真的在贡献。
+⚠️ 诚实说明：权重是在这同一套 18 条上调的，n 太小，有过拟合风险。
 
 ```bash
 .venv/bin/python docs_rag.py --build          # 建索引（首次，几分钟）
 .venv/bin/python docs_rag.py "GPIO output enable register"
+.venv/bin/python eval/run_rag_eval.py         # 检索质量评测（秒级，不要板子）
 ```
 
 ---
@@ -356,10 +387,11 @@ agent 问「这个寄存器怎么配」，答案在 TRM 里。
 .venv/bin/python tests/test_graph.py      # 状态机结构 47 项
 .venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
 .venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
+.venv/bin/python tests/test_rag.py        # 检索层 16 项
 .venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
 ```
 
-共 **93 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
+共 **109 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
 | 测什么 | 为什么值得测 |
@@ -371,6 +403,7 @@ agent 问「这个寄存器怎么配」，答案在 TRM 里。
 | 烧录失败的三岔路 | 最容易被硬件抖动污染的一条路，必须守住 |
 | 诊断层的能力边界 | 「没给 Edit / 没给 Bash」写成断言，改坏了会立刻红 |
 | 基础设施失败识别 | 鉴权/配额/网络坏了必须当场停，不能记成「agent 没修好」 |
+| 检索层 | 目录行识别、关键词子串打分（克 PDF 粘连词） |
 
 ---
 
