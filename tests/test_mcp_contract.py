@@ -88,7 +88,10 @@ if "--live" in sys.argv:
             r, w = await st.enter_async_context(stdio_client(mcp_tools._server_params()))
             s = await st.enter_async_context(ClientSession(r, w))
             await s.initialize()
-            return {t.name: t.inputSchema for t in (await s.list_tools()).tools}
+            # 字段名按 SDK 版本不同（inputSchema / input_schema），两个都认
+            return {t.name: (getattr(t, "inputSchema", None)
+                             or getattr(t, "input_schema", None) or {})
+                    for t in (await s.list_tools()).tools}
 
     schemas = asyncio.run(_probe())
     for name in mcp_tools.EmbeddedMCP.TOOLS:
