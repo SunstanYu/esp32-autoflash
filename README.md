@@ -378,7 +378,7 @@ query 里的 "interrupt type" 就对不上。量化下来：**TRM 里 23% 的块
 .venv/bin/python eval/report.py --history      # 所有轮次一张表
 ```
 
-**15 个有效 case**（另有 3 个评测发现无效已停用），四类：
+**13 个有效 case**（另有 5 个评测发现无效已停用），四类：
 编译 5 / 运行时 5 / 行为 3 / **硬件 2（期望 ASK_HUMAN）**。
 
 **基线结果（workflow 架构，18 case）**：
