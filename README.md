@@ -150,7 +150,7 @@ eval/
   results/          评测结果（已 gitignore）
 tests/
   test_judge.py     判定逻辑 20 项
-  test_graph.py     状态机结构 47 项
+  test_graph.py     状态机结构 62 项
   test_backtrace.py backtrace 解析 13 项
   test_mcp_contract.py 跨仓库契约 13 项
   test_rag.py       检索层 16 项
@@ -432,7 +432,7 @@ R4 把诊断层改成能读源码之后，模型说：
 
 ```bash
 .venv/bin/python tests/test_judge.py      # 判定逻辑 20 项
-.venv/bin/python tests/test_graph.py      # 状态机结构 47 项
+.venv/bin/python tests/test_graph.py      # 状态机结构 62 项
 .venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
 .venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
 .venv/bin/python tests/test_rag.py        # 检索层 16 项
@@ -440,7 +440,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
 ```
 
-共 **138 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
+共 **153 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
 | 测什么 | 为什么值得测 |
@@ -451,7 +451,7 @@ R4 把诊断层改成能读源码之后，模型说：
 | 跨仓库契约 | 本仓库对 embedded-mcp 的假设（工具名、schema、授权边界）写死成断言 |
 | 烧录失败的三岔路 | 最容易被硬件抖动污染的一条路，必须守住 |
 | 诊断层的能力边界 | 「没给 Edit / 没给 Bash」写成断言，改坏了会立刻红 |
-| 基础设施失败识别 | 鉴权/配额/网络坏了必须当场停，不能记成「agent 没修好」 |
+| 基础设施失败识别 | 三道：SDK 异常 / ResultMessage 结构化字段 / 特征串兜底 |
 | 检索层 | 目录行识别、关键词子串打分（克 PDF 粘连词） |
 | **端到端路由** | 真的跑 LangGraph，只把 MCP 和模型换成脚本化的假出口 |
 

@@ -136,6 +136,58 @@ check("有 infra_error 时修复完不再回编译",
       graph.after_fix({"infra_error": "OAuth..."}), "问人")
 check("正常修复完回编译", graph.after_fix({}), "编译")
 
+print("⑩ 基础设施失败的结构化判据（黑名单漏网时的兜底之上）")
+# 2026-09-18 实测：model 名写错时 SDK 回的文本是
+#   "There's an issue with the selected model (claude-does-not-exist-9)..."
+# 这句话【一个特征串都不匹配】——纯黑名单会整个漏过去。
+# 而 ResultMessage 给了确定性信号：terminal_reason='api_error', api_error_status=404。
+from dataclasses import dataclass as _dc
+@_dc
+class _FakeRM:
+    subtype: str = "success"
+    is_error: bool = False
+    api_error_status: int | None = None
+    terminal_reason: str | None = "completed"
+    result: str | None = ""
+    errors: list | None = None
+
+check("正常结果不误判",
+      _fx.infra_error_from_result(_FakeRM()), "")
+check("None（没收到 ResultMessage）不误判",
+      _fx.infra_error_from_result(None), "")
+check("api_error 被识别",
+      bool(_fx.infra_error_from_result(
+          _FakeRM(is_error=True, api_error_status=404, terminal_reason="api_error",
+                  result="There's an issue with the selected model"))), True)
+check("鉴权 401 被识别",
+      bool(_fx.infra_error_from_result(
+          _FakeRM(is_error=True, api_error_status=401, terminal_reason="api_error"))), True)
+check("限流 429 被识别",
+      bool(_fx.infra_error_from_result(
+          _FakeRM(is_error=True, api_error_status=429, terminal_reason="api_error"))), True)
+check("is_error 但无 api 状态也算（弱信号）",
+      bool(_fx.infra_error_from_result(_FakeRM(is_error=True, errors=["boom"]))), True)
+# ★ 黑名单只能兜住【见过的】措辞。下面两条是同一类故障的不同说法，
+# 都没进过 INFRA_ERROR_MARKERS —— 纯黑名单必漏，这是它的性质不是它的 bug。
+# 所以真正的判据必须是 infra_error_from_result 读的结构化字段。
+UNSEEN = [
+    "抱歉，服务暂时不可用，请稍后再试。",                      # 中文
+    "The upstream provider returned an unexpected response.",  # 没见过的英文措辞
+]
+for t in UNSEEN:
+    check(f"黑名单漏掉 {t[:22]!r}（预期行为）", _fx.detect_infra_error(t), "")
+check("★ 但结构化判据能抓住同一次故障",
+      bool(_fx.infra_error_from_result(
+          _FakeRM(is_error=True, api_error_status=503,
+                  terminal_reason="api_error", result=UNSEEN[0]))), True)
+
+print("⑪ 扩充后的特征串仍能兜住常见措辞")
+for t in ["Request timed out", "Overloaded", "connection reset by peer",
+          "Max retries exceeded", "usage limit reached"]:
+    check(f"兜住 {t!r}", bool(_fx.detect_infra_error(t)), True)
+check("模型的正常回复仍不误判",
+      _fx.detect_infra_error("我把第 47 行的空指针改掉了，改动 1 处"), "")
+
 print()
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

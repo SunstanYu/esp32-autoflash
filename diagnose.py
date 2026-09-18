@@ -25,9 +25,11 @@ import re
 from dataclasses import dataclass
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
-                              ClaudeSDKClient, TextBlock)
+                              ClaudeSDKClient, ClaudeSDKError, ResultMessage,
+                              TextBlock)
 
 import config
+import fixer
 import judge
 
 # ─────────────────────────── 动作菜单（模型只能从这里选）
@@ -137,7 +139,6 @@ def _parse(text: str) -> Decision:
     # ★ 在兜底之前先看是不是基础设施坏了。
     # 原来这里直接回退到「改代码」，于是 OAuth 过期时闭环会拿着一句
     # "Failed to authenticate..." 当决策，一路改三轮 0 处改动。
-    import fixer
     infra = fixer.detect_infra_error(text)
     if infra:
         return Decision("升级给人", f"基础设施失败，模型没能作答：{infra[:120]}",
@@ -169,13 +170,31 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
         actions=actions_txt)
 
     texts: list[str] = []
-    async with ClaudeSDKClient(options=_options()) as client:
-        await client.query(prompt)
-        async for msg in client.receive_response():
-            if isinstance(msg, AssistantMessage):
-                for b in msg.content:
-                    if isinstance(b, TextBlock):
-                        texts.append(b.text)
+    result_msg: ResultMessage | None = None
+    try:
+        async with ClaudeSDKClient(options=_options()) as client:
+            await client.query(prompt)
+            async for msg in client.receive_response():
+                if isinstance(msg, ResultMessage):
+                    result_msg = msg
+                if isinstance(msg, AssistantMessage):
+                    for b in msg.content:
+                        if isinstance(b, TextBlock):
+                            texts.append(b.text)
+    except ClaudeSDKError as e:
+        # SDK 层面挂了。别回退到「改代码」——那会让闭环拿着一个假决策空转。
+        err = f"{type(e).__name__}: {e}"
+        log(f"    ⚠️ 诊断节点 SDK 异常（基础设施失败）：{err[:140]}")
+        return Decision("升级给人", f"基础设施失败：{err[:120]}", "", err,
+                        infra_error=err[:300])
+
+    # 结构化判据优先于文本特征串（见 fixer.infra_error_from_result 的注释）
+    infra = fixer.infra_error_from_result(result_msg)
+    if infra:
+        log(f"    ⚠️ 诊断节点 API 错误（基础设施失败）：{infra[:140]}")
+        return Decision("升级给人", f"基础设施失败：{infra[:120]}", "",
+                        " ".join(texts), infra_error=infra)
+
     d = _parse("\n".join(texts))
     log(f"    [决策] {d.action} —— {d.why}")
     return d
