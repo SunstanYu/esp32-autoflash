@@ -181,9 +181,29 @@ check("★ 但结构化判据能抓住同一次故障",
           _FakeRM(is_error=True, api_error_status=503,
                   terminal_reason="api_error", result=UNSEEN[0]))), True)
 
-print("⑪ 扩充后的特征串仍能兜住常见措辞")
+print("⑪ ★ 特征串的【误报】才是致命的 —— 这几条必须永远不命中")
+# 第③道只在 edits==[] 时才看，而「一个字都没改」恰恰是两种【合法】情况：
+# 诊断层选「重烧一次」、修复层判断这不是代码问题。
+# 误报 → 合法 case 被当成噪声从分母里剔掉 = 静默销毁有效样本。
+# 下面每一条都是修复节点【正常干活时真的会说的话】（含 esptool 原话转述）。
+DOMAIN_LEGIT = [
+    "The flash step failed: esptool was unable to connect to the board "
+    "(Device not configured). Transient USB enumeration issue, not a code problem.",
+    "Failed uploading: uploading error: exit status 1",
+    "A serial exception error occurred: Could not configure port: (6, 'Device not configured')",
+    "could not open port /dev/cu.usbmodem101: No such file or directory",
+    "The host handshake timed out after 3000 ms, so BOOT_OK was never flushed.",
+    "Max retries exceeded for the flash step; escalating to human.",
+    "The USB connection resets every time the firmware panics.",
+    "读数恒 0 但 readSample() 调用正常，疑似接线故障，未改动代码。",
+]
+for t in DOMAIN_LEGIT:
+    check(f"不误判 {t[:34]!r}", _fx.detect_infra_error(t), "")
+
+print("⑫ 扩充后的特征串仍能兜住常见措辞")
 for t in ["Request timed out", "Overloaded", "connection reset by peer",
-          "Max retries exceeded", "usage limit reached"]:
+          "HTTPSConnectionPool: Max retries exceeded with url: /v1/messages",
+          "usage limit reached", "ECONNREFUSED", "503 Service Unavailable"]:
     check(f"兜住 {t!r}", bool(_fx.detect_infra_error(t)), True)
 check("模型的正常回复仍不误判",
       _fx.detect_infra_error("我把第 47 行的空指针改掉了，改动 1 处"), "")

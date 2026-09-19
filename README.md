@@ -150,7 +150,7 @@ eval/
   results/          评测结果（已 gitignore）
 tests/
   test_judge.py     判定逻辑 20 项
-  test_graph.py     状态机结构 62 项
+  test_graph.py     状态机结构 72 项
   test_backtrace.py backtrace 解析 13 项
   test_mcp_contract.py 跨仓库契约 13 项
   test_rag.py       检索层 16 项
@@ -432,7 +432,7 @@ R4 把诊断层改成能读源码之后，模型说：
 
 ```bash
 .venv/bin/python tests/test_judge.py      # 判定逻辑 20 项
-.venv/bin/python tests/test_graph.py      # 状态机结构 62 项
+.venv/bin/python tests/test_graph.py      # 状态机结构 72 项
 .venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
 .venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
 .venv/bin/python tests/test_rag.py        # 检索层 16 项
@@ -440,7 +440,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
 ```
 
-共 **153 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
+共 **163 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
 | 测什么 | 为什么值得测 |

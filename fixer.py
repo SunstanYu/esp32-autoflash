@@ -71,27 +71,47 @@ def infra_error_from_result(rm: "ResultMessage | None") -> str:
 
 # ③ 最后一张网：特征串（黑名单，必漏，所以排在最后）
 #
-# 第四轮评测撞出来的：OAuth 过期后，SDK 把
-#   "Failed to authenticate: OAuth session expired and could not be refreshed"
-# 当成模型的正常文本回复返回。闭环分不出来，于是【连改三轮、每轮 0 处改动】，
-# 还白烧了板子，最后记成「agent 没修好」——
-# 一次 token 过期就这样被写进了评测数字里。
+# ★★ 加词之前先读这条规则 ★★
 #
-# 被测系统失败（agent 判断错、改错）是数据；基础设施失败（鉴权、配额、网络）
-# 是噪声。噪声必须当场停下并明确报出来，绝不能混进指标。
+# 这一层【只在模型一个字都没改时】才看。而「一个字都没改」恰恰是两种
+# 【合法】情况：诊断层选了「重烧一次」，或者修复层判断这不是代码问题。
+# 所以这一层的误报会精确落在最重要的几个 case 上，
+# 而误报的后果是它们被当成噪声【从分母里剔掉】—— 静默销毁有效样本。
+#
+#   漏报：闭环多空转几轮，现象明显（反复 0 处改动），事后看得出来
+#   误报：一个合法的 ASK_HUMAN 变成 INFRA_ERROR，直接从数据里消失
+#
+# **误报比漏报贵得多。** 所以这里的规则是：
+#
+#   ▸ 只收录【在本项目的领域里不可能出现】的字符串。
+#
+# 本项目的领域词汇包括：串口、USB、esptool、烧录、连接、超时、重试。
+# 于是下面这些【绝对不能加】，哪怕它们看起来很像基础设施错误：
+#
+#   "failed to connect"   ← esptool 的原话就是 Failed uploading / Could not
+#                            configure port，模型转述时几乎一定这么说
+#   "unable to connect"   ← 同上（这条昨天误加了，已移除）
+#   "timed out"           ← waitForHost() 有 3000ms 超时，讨论它就会说这个
+#   "connection reset"    ← USB 重新枚举，领域内的正常描述
+#   "max retries exceeded"← 烧录重试预算，领域内的正常描述
+#
+# 想扩这个表时，先问一句：**修复节点在正常干活时，可能说出这句话吗？**
+# 会 → 不能加。不确定 → 不能加。
+# 真正的判据在 ② infra_error_from_result()，不在这里。
 INFRA_ERROR_MARKERS = (
-    # 鉴权
+    # 鉴权 —— 这些词在固件调试语境里不会出现
     "failed to authenticate", "oauth session expired", "invalid api key",
     "authentication_error", "permission_error",
-    # 配额 / 限流
-    "credit balance is too low", "rate limit", "quota", "usage limit",
-    "overloaded",
-    # 网络 / 连接
-    "unable to connect", "econnrefused", "connection reset",
-    "max retries exceeded", "certificate verify failed", "timed out",
-    # 模型 / 服务端（实测：model 名写错时 SDK 的原话）
+    # 配额 / 限流 —— API 层面的概念，领域内没有
+    "credit balance is too low", "rate limit", "usage limit",
+    "overloaded_error", "overloaded",
+    # 网络 —— 用【完整的、协议层】措辞，不用 "connect" 这种领域高频词
+    "econnrefused", "connection reset by peer", "certificate verify failed",
+    "max retries exceeded with url",          # urllib 的固定措辞
+    "request timed out",                      # 不是裸的 "timed out"
+    # 模型 / 服务端
     "issue with the selected model", "unrecognized_model",
-    "internal server error", "service unavailable",
+    "internal server error", "service unavailable", "bad gateway",
 )
 
 
