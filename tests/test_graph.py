@@ -208,6 +208,33 @@ for t in ["Request timed out", "Overloaded", "connection reset by peer",
 check("模型的正常回复仍不误判",
       _fx.detect_infra_error("我把第 47 行的空指针改掉了，改动 1 处"), "")
 
+print("⑬ 四道识别的决策表（infra_before_probe，纯函数）")
+# 抽成纯函数就是为了这一段能离线测：这张表决定一个 case 进不进评测的分母。
+OKRM = _FakeRM()
+ERRRM = _FakeRM(is_error=True, api_error_status=404, terminal_reason="api_error",
+                result="There's an issue with the selected model")
+
+check("改了东西 → 不是基础设施失败",
+      _fx.infra_before_probe(OKRM, "改好了", 1), ("", False))
+infra, probe = _fx.infra_before_probe(ERRRM, "", 2)
+check("★ 改了东西 + 结构化报错 → 仍不算（模型在干活）",
+      (bool(infra), probe), (False, False))
+infra, probe = _fx.infra_before_probe(ERRRM, "", 0)
+check("0 改动 + 结构化报错 → 确定是，不用探针", (bool(infra), probe), (True, False))
+infra, probe = _fx.infra_before_probe(OKRM, "Failed to authenticate: token gone", 0)
+check("0 改动 + 特征串命中 → 确定是，不用探针", (bool(infra), probe), (True, False))
+infra, probe = _fx.infra_before_probe(
+    OKRM, "readSample() 调用正常，疑似接线故障，未改动代码。", 0)
+check("★ 0 改动 + 前三道都没报 → 需要打探针", (bool(infra), probe), (False, True))
+infra, probe = _fx.infra_before_probe(None, "", 0)
+check("连 ResultMessage 都没收到 + 0 改动 → 也要打探针",
+      (bool(infra), probe), (False, True))
+check("探针只在这一种情况下才打（省调用）",
+      sum(1 for rm, t, n in [(OKRM, "改好了", 1), (ERRRM, "", 0),
+                             (OKRM, "Failed to authenticate", 0),
+                             (OKRM, "正常说明", 0)]
+          if _fx.infra_before_probe(rm, t, n)[1]), 1)
+
 print()
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

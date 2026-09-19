@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import os
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
@@ -67,6 +68,91 @@ def infra_error_from_result(rm: "ResultMessage | None") -> str:
         detail = "；".join(rm.errors or []) or (rm.result or "")
         return f"模型调用返回错误 subtype={rm.subtype}: {detail[:200]}"
     return ""
+
+
+def infra_before_probe(result_msg, text: str, n_edits: int) -> tuple[str, bool]:
+    """前三道的合并判断。返回 (已确定的基础设施失败, 还需不需要打探针)。
+
+    抽成纯函数是为了【能离线测】：这张决策表比任何一条单独的判据都容易写错，
+    而它决定了一个 case 进不进评测的分母。
+
+        n_edits > 0   → 模型在干活，一律不算基础设施失败（哪怕 ② 报了错）
+        ② 结构化报错  → 确定是，不用探针
+        ③ 特征串命中  → 确定是，不用探针（便宜，先试）
+        都没报 + 0 改动 → 【唯一】的可疑残余，需要探针来分辨
+    """
+    if n_edits > 0:
+        return "", False                       # 干活了就不是基础设施失败
+    structured = infra_error_from_result(result_msg)
+    if structured:
+        return structured, False
+    marker = detect_infra_error(text)
+    if marker:
+        return marker, False
+    return "", True                            # 可疑，去打探针
+
+
+async def probe_model_alive(timeout_s: float = 45.0) -> str:
+    """④ 探针：打一个最小请求，看模型还能不能答。
+
+    【为什么需要这一道，以及为什么它不是"让模型给错误分类"】
+    一个很自然的想法是：在 prompt 里写好错误分类表，让模型把故障归类，
+    不认识就归到"未知"。但这条路有个死结——
+
+        `detect_infra_error` 处理的文本，来自一次【可能已经失败的】模型调用。
+        模型能答 → 它能分类，但这时候我们本来就不需要分类（它没坏）
+        模型不能答 → 它坏了，没人能分类
+
+    OAuth 过期那次，SDK 返回的【全部内容】就是一句 "Failed to authenticate"。
+    没有 JSON、没有分类字段 —— **故障把整个回复替换掉了**。
+    你不能问一个坏掉的组件"你坏了吗"。
+
+    而"未知"这一类也解不开问题：拿到 unknown 之后仍要做决定，
+    当成基础设施失败会剔掉合法的 0 处改动，当成正常就等于没做。
+    **分类不能替代判据，决定需要证据。**
+
+    所以换个问法：不问"你坏了吗"，而是**看它还能不能答别的**。
+    探针通 → 模型是活的，刚才那个 0 处改动是【合法决定】
+    探针不通 → 基础设施失败
+
+    这是【观察】不是猜测，不依赖错误信息的措辞和语言。
+
+    代价：一次很小的额外调用，且只在「一个字都没改、前三道都没报」
+    这个很窄的区间里才打。一轮 13 个 case 大概触发 2~4 次。
+    """
+    try:
+        opts = ClaudeAgentOptions(allowed_tools=[], model=config.AGENT_MODEL)
+        texts: list[str] = []
+        rm: ResultMessage | None = None
+
+        async def _ask() -> None:
+            nonlocal rm
+            async with ClaudeSDKClient(options=opts) as c:
+                await c.query("回答一个字：好")
+                async for m in c.receive_response():
+                    if isinstance(m, ResultMessage):
+                        rm = m
+                    if isinstance(m, AssistantMessage):
+                        for b in m.content:
+                            if isinstance(b, TextBlock):
+                                texts.append(b.text)
+
+        await asyncio.wait_for(_ask(), timeout=timeout_s)
+    except asyncio.TimeoutError:
+        return f"探针超时（{timeout_s:.0f}s 内模型没有回应）"
+    except ClaudeSDKError as e:
+        return f"探针失败：{type(e).__name__}: {e}"[:300]
+
+    structured = infra_error_from_result(rm)
+    if structured:
+        return f"探针也失败：{structured}"
+    joined = " ".join(texts)
+    marker = detect_infra_error(joined)
+    if marker:
+        return f"探针也失败：{marker}"
+    if not joined.strip():
+        return "探针没有拿到任何回复"
+    return ""          # 模型是活的
 
 
 # ③ 最后一张网：特征串（黑名单，必漏，所以排在最后）
@@ -215,13 +301,14 @@ async def fix(fix_hint: str, log=print) -> dict:
     # 三道识别，从确定到模糊。②③ 要求「一个字都没改」才算——
     # 模型正常干活时，说明里完全可能提到 "rate limit"（比如它改的就是限流代码）。
     # ① 已经在上面的 except 里处理（抛异常直接返回）。
-    infra = infra_error_from_result(result_msg)          # ② 结构化，硬判据
-    if not infra and not edits:
-        infra = detect_infra_error(joined)               # ③ 特征串，兜底
-    if infra and edits:
-        # 结构化报错但确实改了东西 —— 记下来但不中止，让判定层用真实结果说话
-        log(f"    ⚠️ 有 API 错误但模型仍改了 {len(edits)} 处，不中止：{infra[:80]}")
-        infra = ""
+    infra, need_probe = infra_before_probe(result_msg, joined, len(edits))
+    if need_probe:
+        # ④ 前三道都没报，但一个字都没改 —— 这是【唯一】残余的可疑区间。
+        # 两种可能：模型合法地决定不改（重烧一次 / 这不是代码问题），
+        # 或者模型压根没答而错误措辞我没见过。用探针分开这两种。
+        probe = await probe_model_alive()
+        if probe:
+            infra = f"模型 0 处改动，且存活探针失败 → {probe}"
     if infra:
         log(f"    ⚠️ 基础设施失败（不是 agent 的问题）：{infra[:120]}")
     return {"edits": edits, "说明": joined[:800], "基础设施失败": infra}
