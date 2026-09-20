@@ -34,6 +34,7 @@ EXPECT_KEYWORDS = _T.expect_keywords
 # 数值判定：从 "STATS n=8 avg=29.40 min=29.40 max=29.40" 解析
 STATS_RE = _T.stats_re
 AVG_RANGE = _T.numeric_checks.get("avg_range", (0.0, 85.0))
+NUMERIC = dict(_T.numeric_checks)
 WINDOW_TARGET = _T.numeric_checks.get("window_target", 8)
 MAX_FLASH_RETRY = 2                     # 连接类烧录失败最多重试几次（见 judge_flash）
 MAX_DECISIONS = 8                       # 诊断决策总次数上限（见 check_decision_budget）
@@ -182,6 +183,26 @@ def judge_serial(result: dict, fix_round: int,
                                  "Serial.begin(115200) 是否存在、波特率是否正确、"
                                  "setup() 里是否有会卡住的逻辑。")
 
+    # ★ 条件①半：启动横幅指向的是环境还是代码
+    #
+    # 放在崩溃关键字【之前】判，因为顺序决定结论：
+    # 欠压复位和固件 panic 在串口上都表现为「跑着跑着重启了」，
+    # 但一个改代码改不好，一个正该自动修。先分层再谈修。
+    import bootinfo as _bi
+    boot = _bi.parse(out)
+    if boot:
+        checks["启动信息"] = {k: boot[k] for k in
+                            ("复位码", "复位原因", "启动模式", "指向") if k in boot}
+    if boot.get("在下载模式"):
+        r = (f"ROM 横幅显示启动模式是 {boot.get('启动模式')} —— "
+             "芯片停在下载模式，应用从未运行。串口里这点输出来自 ROM，不是固件。")
+        checks["①半应用已运行"] = False
+        return Judgment(Verdict.ASK_HUMAN, r, {**checks, "基础设施失败": r})
+    blame = _bi.blames_environment(boot)
+    if blame:
+        checks["①半复位指向"] = boot.get("指向")
+        return Judgment(Verdict.ASK_HUMAN, blame, {**checks, "基础设施失败": blame})
+
     # 条件②：无崩溃关键字
     hits = list(stats.get("崩溃关键字命中") or
                 [m for m in CRASH_MARKERS if m in out])
@@ -236,6 +257,23 @@ def judge_serial(result: dict, fix_round: int,
                                  f"常见原因：看门狗超时、栈溢出、setup 里 panic。"
                                  f"串口输出：\n{out[-3000:]}")
 
+    # ★ 条件③半：不许出现的标记（fail_markers）
+    #
+    # 这条以前只存在于档案的 notes 里 —— 自由文本，没人读。
+    # 「⚠ sensor task stalled」在串口里刷了一整屏，四条判据一条都没碰到它，
+    # 于是代码判 PASS、闭环成功结束、模型根本没被叫醒。
+    # 不是模型没发现，是【没有人问过它】。
+    bad = [m for m in _T.fail_markers if m in out]
+    checks["③半无失败标记"] = not bad
+    if bad:
+        return Judgment(
+            Verdict.AUTO_FIX,
+            f"串口里出现了不该出现的标记：{bad}",
+            checks,
+            fix_hint=(f"固件打出了 {bad}，这在档案里被声明为失败条件。"
+                      "先确认是被测逻辑真的出了问题，还是【打这条日志的判据本身写错了】"
+                      "—— 两者的修法完全相反。"))
+
     # 条件③：期望关键字齐全
     missing = [k for k in EXPECT_KEYWORDS if k not in out]
     checks["③期望关键字"] = not missing
@@ -246,6 +284,53 @@ def judge_serial(result: dict, fix_round: int,
                         fix_hint=f"串口输出里没有 {missing}。test_spec 要求启动后至少"
                                  f"出现一次。请检查 sketch.ino 是否打印了它。"
                                  f"当前输出：\n{out[-2000:]}")
+
+    # ★ 条件④的【通用分支】（2026-09-20 补）
+    #
+    # 下面那一大段原本写死了 avg / min / max / n —— 那是自带占位固件的
+    # 输出格式。B8 把 stats_re 和 numeric_checks 做成了可换的档案字段，
+    # 但这段代码没跟着改，于是换到 starved-tasks 之后直接 KeyError：
+    # 我给它写的两条数值判据【从来没被执行过】。
+    # （真实运行都停在更早的阶段，所以这个 bug 一直没炸出来。）
+    #
+    # 通用约定：numeric_checks 里形如 "<组名>_min" / "<组名>_max" 的键，
+    # 对应 stats_re 里同名的命名捕获组。档案只要遵守这个约定就能被判，
+    # 不必再改判定层的代码。
+    #
+    # 带 avg_range 的走老路径（占位固件的 test_spec 语义，含 NaN/恒零归因）。
+    if STATS_RE is not None and "avg_range" not in NUMERIC:
+        gen = {k: v for k, v in NUMERIC.items()
+               if k.endswith(("_min", "_max"))}
+        if gen:
+            rows = [m.groupdict() for m in STATS_RE.finditer(out)]
+            if not rows:
+                checks["④数值范围"] = False
+                return Judgment(Verdict.AUTO_FIX,
+                                "关键字齐全但 stats_re 解析不出数值（输出格式与档案契约不符）",
+                                checks,
+                                fix_hint=f"档案的 stats_re 匹配不上串口内容。"
+                                         f"当前输出：\n{out[-1500:]}")
+            worst: list[str] = []
+            last = rows[-1]
+            for key, limit in gen.items():
+                grp, _, kind = key.rpartition("_")
+                if grp not in last or last[grp] is None:
+                    continue                    # 档案声明了但这轮没抓到，跳过而不是报错
+                try:
+                    v = float(last[grp])
+                except (TypeError, ValueError):
+                    continue
+                if kind == "min" and v < limit:
+                    worst.append(f"{grp}={v:.0f} < 下限 {limit}")
+                elif kind == "max" and v > limit:
+                    worst.append(f"{grp}={v:.0f} > 上限 {limit}")
+            checks["④数值范围"] = not worst
+            if worst:
+                return Judgment(Verdict.AUTO_FIX,
+                                f"数值越界：{'；'.join(worst)}", checks,
+                                fix_hint=f"档案声明的数值判据未满足：{'；'.join(worst)}。"
+                                         f"最近一行：{last}")
+            return Judgment(Verdict.PASS, "四条判据全部满足", checks)
 
     # 条件④：数值范围 —— test_spec「当前测试目标」里定义的三条
     nums = [m.groupdict() for m in STATS_RE.finditer(out)]

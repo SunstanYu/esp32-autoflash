@@ -33,6 +33,23 @@ class Target:
     stats_re: re.Pattern | None = None    # 数值判定用；None = 跳过数值检查
     numeric_checks: dict = field(default_factory=dict)
     boot_window_s: float = 3.0
+
+    # ★ 判据词汇表的两处补齐（2026-09-20）
+    #
+    # 以前只有 expect_keywords（必须出现），没有「不许出现」，
+    # 于是我把「串口里出现 task stalled 即判失败」写进了 notes ——
+    # 而 notes 是自由文本，judge.py 和 graph.py 一次都没读过它。
+    # 想到了、写下来了、写在了一个不会被执行的地方。
+    fail_markers: tuple[str, ...] = ()
+
+    # 台面事实：这块板【实际】接了什么、明知没接什么。
+    #
+    # 为什么需要它：同一行 `[DHT11] Failed to read`，
+    # 在台面板上是预期之内，在田里的节点上是严重故障。
+    # 区分这两者的信息【不在日志里】，日志里一个字都没有。
+    # 不声明的话，无论是代码还是模型，都只能猜。
+    hardware_present: tuple[str, ...] = ()
+    expected_absent: tuple[str, ...] = ()
     allow_root: str = ""                  # 授予 embedded-mcp 的目录边界；空 = 用 PROJECT_ROOT
     notes: str = ""
 
@@ -76,6 +93,7 @@ STARVED_LOGGER = Target(
     stats_re=re.compile(r"moisture=(?P<moisture>-?\d+).*?battery_mv=(?P<battery>\d+)"),
     numeric_checks={"battery_mv_range": (3000, 7000)},
     boot_window_s=3.0,
+    expected_absent=("DHT11", "SD", "AS7343"),
     notes="PlatformIO 工程。logger 模式会进 deep sleep，串口是间歇的；"
           "display 模式常驻但不采样。判定窗口要比占位固件宽。",
 )
@@ -105,8 +123,17 @@ STARVED_LOGGER_TASKS = Target(
         r"\[SUPERV\] stack_free sensor=(?P<sensor>\d+) storage=(?P<storage>\d+) "
         r"net=(?P<net>\d+) superv=(?P<superv>\d+)\s+heap=(?P<heap>\d+)"),
     # 任何一个栈剩不到 512 字节就算危险；堆低于 40KB 说明 WiFi + 四个栈吃不住。
-    numeric_checks={"stack_min": 512, "heap_min": 40000},
+    # 键名遵守「<stats_re 里的组名>_min / _max」约定，判定层才认得。
+    # 上一版写的是 stack_min，而 stats_re 里根本没有叫 stack 的组 ——
+    # 声明了等于没声明。
+    numeric_checks={"sensor_min": 512, "storage_min": 512,
+                    "net_min": 512, "superv_min": 512,
+                    "heap_min": 40000},
     boot_window_s=12.0,      # 要等到第一次 supervisor 报（启动后 5s）
+    # 这条以前只写在 notes 里 —— 等于没写。现在是可执行判据。
+    fail_markers=("task stalled",),
+    # 台面板上这三样都没接，相关失败日志属预期，不该被当成异常
+    expected_absent=("DHT11", "SD", "AS7343"),
     notes="与 starved-logger 同源，判据换成四任务的存活证据。"
           "串口里出现 'task stalled' 即判失败。",
 )
