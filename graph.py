@@ -58,7 +58,8 @@ class S(TypedDict, total=False):
     run_id: str                  # 本次运行标识
     review: dict                 # PASS 复审的结果（不影响 outcome）
     forensics_request: list      # 诊断节点申请的板子取证（在终止路径上才执行）
-    forensics_result: dict       # 取证结果，附进给人的报告
+    forensics_result: dict       # 取证结果（跨轮累计，会喂回给模型）
+    board_offline: bool          # 破坏性取证把应用停了，下一跳必须重烧
 
     # --- 决策相关（agent 自主性所在）---
     action: str                  # 诊断节点选的动作
@@ -233,6 +234,55 @@ async def n_read_serial(s: S) -> dict:
             "human_todo": j.human_todo, "review": review_out}
 
 
+# ─────────────────────────────── 查板子（第六个动作）
+#
+# 把「观察板子本身」变成闭环里可以【反复调用】的一步，而不是只在终止路径上
+# 做一次。前五个动作里模型能取新信息的只有「再采数据」和「查文档」，
+# 两者都不看板子 —— 于是它只能在「源码 + 串口」两头打转，
+# 中间「二进制 → flash → bootloader 选分区 → CPU 执行」全靠假定。
+#
+# 以前不敢给，是因为破坏性取证会停掉运行中的应用，而实测
+# --after hard-reset 救不回来。现在敢了，因为发现【它可恢复，只是靠重烧】：
+# a8-tasks-4 实测板子停在下载模式时烧录照样成功，烧完就回到运行态。
+#
+# 所以取证之后自动接一次烧录。代价是一次烧录预算，这个代价写进了
+# 给模型的动作说明里，由它自己权衡。
+
+
+async def n_probe(s: S) -> dict:
+    want = list(s.get("forensics_request") or []) or ["board_identity"]
+    port = ((s.get("serial_result") or {}).get("端口")
+            or (s.get("flash_result") or {}).get("端口"))
+    build = (s.get("compile_result") or {}).get("构建产物")
+    bin_path = None
+    if build:
+        import glob as _g
+        c = _g.glob(os.path.join(build, "*.ino.bin"))
+        bin_path = c[0] if c else None
+
+    _log(f"\n[查板子] {want}")
+    got = _forensics.run(want, port=port, build_bin=bin_path, log=_log)
+    for k, v in got.items():
+        concl = (v or {}).get("结论") or json.dumps(v, ensure_ascii=False)[:220]
+        _log(f"   {k}：{concl}")
+
+    # 破坏性取证把芯片留在了下载模式，必须重烧才能回到运行态。
+    # 这个标记决定下一跳，见 after_probe。
+    broke = bool(_forensics.destructive(want))
+    if broke:
+        _log("   （已停掉运行中的应用，接下来重烧一次恢复）")
+
+    return {"forensics_result": {**(s.get("forensics_result") or {}), **got},
+            "forensics_request": [],          # 申请已消费，避免下一轮重复执行
+            "board_offline": broke}
+
+
+def after_probe(s: S) -> str:
+    # 只查了免费项 → 板子没被动过，直接回诊断继续判断
+    # 查了破坏性的 → 先重烧把应用弄回来，再走正常的读串口→判定
+    return "烧录" if s.get("board_offline") else "诊断"
+
+
 async def n_diagnose(s: S) -> dict:
     """★ 诊断决策节点：让模型决定下一步做什么。
 
@@ -245,16 +295,16 @@ async def n_diagnose(s: S) -> dict:
         fix_round=rnd, max_rounds=judge.MAX_FIX_ROUNDS,
         reason=s.get("reason", ""), details=s.get("verdict_details", {}),
         fix_hint=s.get("fix_hint", ""), history=s.get("decisions", []),
+        # ★ 把已经查到的板子信息喂回去。不喂的话模型看不到自己申请的结果，
+        # 会一遍遍重复申请同一项，白烧预算。
+        forensics_seen=s.get("forensics_result"),
         log=_log)
     ret = {"action": d.action, "action_why": d.why, "action_note": d.note,
            "decisions": [{"round": rnd, "action": d.action, "why": d.why,
                           "reason_seen": s.get("reason", ""),
                           "forensics": d.forensics}]}
     if d.forensics:
-        # 只记下申请，【不在这里执行】—— 破坏性取证会停掉运行中的应用。
-        _log(f"    [取证申请] {d.forensics}（这一跑结束时执行）")
-        ret["forensics_request"] = list(
-            dict.fromkeys(list(s.get("forensics_request") or []) + d.forensics))
+        ret["forensics_request"] = list(dict.fromkeys(d.forensics))
     if d.infra_error:
         ret.update({"infra_error": d.infra_error,
                     "verdict": Verdict.ASK_HUMAN.value,
@@ -491,6 +541,7 @@ def after_diagnose(s: S) -> str:
         return "问人"
     action = s.get("action", "改代码")
     return {
+        "查板子":   "取证",
         "改代码":   "修复",
         "再采数据": "再采数据",
         "查文档":   "查文档",
@@ -525,6 +576,7 @@ def build():
     g.add_node("查文档", n_lookup_docs)
     g.add_node("再采数据", n_read_serial)    # 复用读串口节点
     g.add_node("修复", n_fix)
+    g.add_node("取证", n_probe)
     g.add_node("等人", n_wait_human)
     g.add_node("结束", n_done)
 
@@ -539,7 +591,11 @@ def build():
     # ★ 诊断的五个出口 —— 失败不再只有「改代码」一条路
     g.add_conditional_edges("诊断", after_diagnose,
                             {"修复": "修复", "再采数据": "再采数据",
-                             "查文档": "查文档", "烧录": "烧录", "问人": "等人"})
+                             "查文档": "查文档", "烧录": "烧录",
+                             "取证": "取证", "问人": "等人"})
+    # 查板子：只查免费项就直接回诊断；动了破坏性的就先重烧把应用弄回来
+    g.add_conditional_edges("取证", after_probe,
+                            {"烧录": "烧录", "诊断": "诊断"})
     g.add_conditional_edges("查文档", after_lookup, {"修复": "修复"})
     g.add_conditional_edges("再采数据", after_serial,
                             {"结束": "结束", "诊断": "诊断", "问人": "等人"})

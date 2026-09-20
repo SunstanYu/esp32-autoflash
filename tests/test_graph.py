@@ -27,16 +27,17 @@ def check(name, got, want):
 print("① 图能编译，节点齐全")
 g = graph.build()
 nodes = {n for n in g.get_graph().nodes if not n.startswith("__")}
-check("十个节点（含「等人」）", nodes,
-      {"状态", "编译", "烧录", "读串口", "诊断", "查文档", "再采数据", "修复", "结束", "等人"})
+check("十一个节点（含「等人」「取证」）", nodes,
+      {"状态", "编译", "烧录", "读串口", "诊断", "查文档", "再采数据", "修复",
+       "结束", "等人", "取证"})
 
-print("② 诊断的五个出口都能正确派发（agent 自主性的落点）")
+print("② 诊断的六个出口都能正确派发（agent 自主性的落点）")
 for action, node in [("改代码", "修复"), ("再采数据", "再采数据"), ("查文档", "查文档"),
-                     ("重烧一次", "烧录"), ("升级给人", "问人")]:
+                     ("重烧一次", "烧录"), ("查板子", "取证"), ("升级给人", "问人")]:
     check(f"{action} → {node}", graph.after_diagnose({"action": action}), node)
 check("未知动作兜底到修复", graph.after_diagnose({"action": "瞎编的"}), "修复")
-check("动作菜单就是这五个", set(diagnose.ACTIONS),
-      {"改代码", "再采数据", "查文档", "重烧一次", "升级给人"})
+check("动作菜单就是这六个", set(diagnose.ACTIONS),
+      {"改代码", "再采数据", "查文档", "重烧一次", "查板子", "升级给人"})
 
 print("③ 终止条件由代码决定，不问模型")
 check("PASS → 直接结束",
@@ -332,6 +333,34 @@ check("待办也还在", "按一下 RESET" in _msg["final_message"], True)
 # 诊断节点的提示词里，入口文件名必须来自档案而不是写死 sketch.ino
 check("入口文件名来自档案（不写死）",
       _dg._entry_name().endswith(".ino"), True)
+
+print("⑰ 「查板子」：模型可反复调用的硬件观察")
+check("六个动作", len(_dg.ACTIONS), 6)
+check("查板子在动作空间里", "查板子" in _dg.ACTIONS, True)
+
+# ★ 只查免费项 → 板子没被动过，直接回诊断继续判断
+check("免费取证后回诊断", graph.after_probe({"board_offline": False}), "诊断")
+# ★ 查了破坏性的 → 应用被停了，必须先重烧恢复。
+#   实测 --after hard-reset 救不回来，但【烧录能】：
+#   a8-tasks-4 就是板子停在下载模式时烧录成功、烧完回到运行态。
+check("破坏性取证后先重烧", graph.after_probe({"board_offline": True}), "烧录")
+
+_p = _aio.get_event_loop().run_until_complete(
+    graph.n_probe({"forensics_request": ["board_identity"]}))
+check("只查免费项不标记离线", _p["board_offline"], False)
+check("申请消费后清空（否则下一轮会重复执行）", _p["forensics_request"], [])
+check("结果跨轮累计", "board_identity" in _p["forensics_result"], True)
+
+_p2 = _aio.get_event_loop().run_until_complete(
+    graph.n_probe({"forensics_request": ["board_identity", "otadata"],
+                   "forensics_result": {"旧的": 1}}))
+check("含破坏性项则标记离线", _p2["board_offline"], True)
+check("旧证据不丢", "旧的" in _p2["forensics_result"], True)
+
+# ★ 环路安全：诊断 → 取证 → 诊断 每圈消耗一次决策，由 MAX_DECISIONS 封顶
+check("决策预算用尽时不再派发动作",
+      graph.after_diagnose({"action": "查板子",
+                            "decisions": [{}] * judge.MAX_DECISIONS}), "问人")
 
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

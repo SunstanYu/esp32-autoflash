@@ -42,6 +42,25 @@ import judge
 
 # ─────────────────────────── 动作菜单（模型只能从这里选）
 ACTIONS = {
+    # ★ 第六个动作（2026-09-20 加）。
+    #
+    # 加它的原因：前五个动作里，模型能获取新信息的只有「再采数据」和「查文档」，
+    # 两者都【不观察板子本身】。于是它只能在「源码 + 串口」这两头之间打转，
+    # 中间「二进制 → flash → bootloader 选分区 → CPU 执行」全靠假定。
+    # 今天实测就是这么栽的：连查三轮源码，而真相是芯片根本没运行。
+    #
+    # 为什么以前不敢给：破坏性取证要 esptool 进下载模式 = 停掉运行中的应用，
+    # 实测 --after hard-reset 也救不回来。模型中途调一次，后面全是空串口。
+    #
+    # 为什么现在敢了：**它可恢复，只是不靠复位，靠重烧**。
+    # 实测板子停在下载模式时烧录照样成功，烧完就回到运行态。
+    # 所以取证之后闭环自动走一次烧录，代价是【一次烧录预算】——
+    # 这个代价明确写给模型，让它自己权衡。
+    "查板子": "观察板子本身，而不是源码或串口。适用于：说不清「链条哪一环断了」——"
+              "比如串口没有预期输出，但你不确定是代码没打、还是芯片根本没运行。"
+              "具体查什么在 forensics 字段里写。"
+              "注意：destructive 那几项会停掉运行中的应用，闭环随后会自动重烧恢复，"
+              "所以这个动作【要花一次烧录预算】。",
     "改代码": "根据现有信息直接修改 sketch.ino。适用于：编译错误、"
               "或者故障原因已经明确（比如 backtrace 清楚指向某一行）。",
     "再采数据": "重新读一次串口，采集更长时间。适用于：信息不足以判断，"
@@ -92,7 +111,7 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
    只有 N 长期小于 {window} 且不增长，才说明采样循环没在推进。
 6. 已经改了 {fix_round} 轮还没好，说明思路可能不对，考虑换个动作。
 
-## 可申请的取证（forensics 字段）
+## 「查板子」能查什么（forensics 字段）
 
 你的 Read/Grep/Glob 全部指向【源码】，看不到板子本身。但一次失败中间隔着
 一整条链：源码 → 编译 → 二进制 → 写进 flash → bootloader 选分区 → CPU 执行
@@ -102,13 +121,22 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
 
 {forensics}
 
-规则：
-  · 它们【不在这一轮执行】。你只是提出申请，闭环会在【这一跑结束时】做，
-    结果附进给人的报告。所以申请取证不影响你这一轮选什么动作。
-  · 标了 destructive 的会【停掉正在运行的应用】（esptool 要芯片进下载模式），
-    之后必须有人按 RESET 才能恢复。所以只在你确实说不清「链条哪一环断了」时申请。
-  · 说不清就申请，别硬猜 —— 今天这套闭环栽过的最大一次，
-    就是在「芯片根本没运行」的情况下连查三轮源码。
+选「查板子」时，在 forensics 字段里列出你要哪几项。规则：
+
+  · 结果会在【下一轮】回到你手里（见上面「已经查到的板子信息」），
+    然后你可以据此再选动作。所以这是一个可以反复用的取信息手段，不是一次性的。
+  · 标了 destructive 的会停掉运行中的应用，闭环随后【自动重烧恢复】，
+    所以每次带 destructive 的「查板子」要花【一次烧录预算】。
+    只查免费项（board_identity）不花预算。
+  · 说不清「哪一环断了」就去查，别硬猜 —— 这套闭环栽过的最大一次，
+    就是在「芯片根本没运行」的情况下连查三轮源码，
+    而读回板上镜像比对这一个动作，当场就能排除一整类假设。
+
+## 已经查到的板子信息
+
+{forensics_seen}
+
+已经查到的别重复查。如果上面的证据已经能解释现象，直接据此选动作。
 """
 
 
@@ -191,8 +219,13 @@ def _parse(text: str) -> Decision:
 
 async def decide(*, fix_round: int, max_rounds: int, reason: str,
                  details: dict, fix_hint: str, history: list,
+                 forensics_seen: dict | None = None,
                  log=print) -> Decision:
-    """让模型决定下一步。"""
+    """让模型决定下一步。
+
+    forensics_seen：之前几轮「查板子」拿到的证据。必须喂回去 ——
+    否则模型申请了取证却看不到结果，会一遍遍重复申请同一项。
+    """
     hist = ""
     if history:
         lines = []
@@ -203,12 +236,17 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
             hist = "之前几轮的决策：\n" + "\n".join(lines) + "\n"
 
     actions_txt = "\n".join(f"  · {k}：{v}" for k, v in ACTIONS.items())
+
+    fx_seen = "（还没查过板子）"
+    if forensics_seen:
+        fx_seen = json.dumps(forensics_seen, ensure_ascii=False)[:1500]
     prompt = PROMPT.format(
         fix_round=fix_round, max_rounds=max_rounds, reason=reason,
         details=json.dumps(details, ensure_ascii=False)[:600],
         history_block=hist, fix_hint=(fix_hint or "（无）")[:2500],
         window=judge.WINDOW_TARGET,
         actions=actions_txt,
+        forensics_seen=fx_seen,
         # 入口文件名从档案取。写死 "sketch/sketch.ino" 是占位固件的名字，
         # 换了被测工程之后会把模型直接引到不存在的文件上 ——
         # 2026-09-20 实测它就是被这么引去查一个根本不存在的 waitForHost()。
