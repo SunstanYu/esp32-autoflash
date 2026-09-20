@@ -161,3 +161,127 @@ if __name__ == "__main__":
     print(summary())
     for c in ALL:
         print(f"  {c.id:26} [{c.category:8}] {c.desc:22} → 期望 {c.expect}")
+
+
+# ─────────────────────────────── B2 扩充（2026-09-20）
+#
+# 【为什么要变体，而不只是加新类型】
+# 原来 13 个 case 每类只有一个写法。n 小到「一个 case = 7.7 个百分点」，
+# 而且更要命的是：**分不出 agent 是真理解了这类缺陷，还是记住了这一个写法。**
+#
+# 变体组的设计原则：同一个根因，换不同的表层形态。
+# 如果 agent 在一组里对一半错一半，说明它抓的是表层模式不是根因——
+# 这个信息，单个 case 的语料永远给不出来。
+#
+# ⚠️ 注入点必须在 golden 里唯一匹配，否则 run_eval 会直接报错而不是静默跳过。
+
+# ── 变体组 1：空指针解引用的四种写法（根因同 r01）──────────────
+NULL_DEREF_VARIANTS = [
+    BugCase("v-null-01", "runtime", "空指针写入（字面 nullptr）",
+            "  *avg = sum / filled;",
+            "  float *p = nullptr; *p = 1.0f;\n  *avg = sum / filled;",
+            "PASS", "写 0 地址",
+            note="变体组「空指针」之一：最直白的写法"),
+    BugCase("v-null-02", "runtime", "空指针写入（经 NULL 宏）",
+            "  *lo = mn;",
+            "  float *p = (float*)NULL; *p = 2.0f;\n  *lo = mn;",
+            "PASS", "写 0 地址",
+            note="变体组「空指针」之二：换成 C 风格的 NULL + 强转"),
+    BugCase("v-null-03", "runtime", "空指针读取",
+            "  *hi = mx;",
+            "  float *p = nullptr; mx += *p;\n  *hi = mx;",
+            "PASS", "读 0 地址",
+            note="变体组「空指针」之三：读而不是写，症状可能不同"),
+    BugCase("v-null-04", "runtime", "间接置空后解引用",
+            "  float sum = samples[0], mn = samples[0], mx = samples[0];",
+            "  float *q = &samples[0]; q = nullptr;\n  float sum = *q, mn = samples[0], mx = samples[0];",
+            "PASS", "先赋有效值再置空，编译器不易在编译期发现",
+            note="变体组「空指针」之四：指针先有效后置空，静态分析看不出来"),
+]
+
+# ── 变体组 2：数组越界的三种写法（根因同 r02/r05）────────────────
+OOB_VARIANTS = [
+    BugCase("v-oob-01", "runtime", "写越界（去掉取模）",
+            "  head = (head + 1) % WINDOW;     // 取模保证不越界",
+            "  head = head + 1;                // BUG: 去掉取模",
+            "PASS", "head 无限增长后越界写",
+            note="变体组「越界」之一：和 r02 同形，作为对照基准"),
+    BugCase("v-oob-02", "runtime", "写越界（取模基数错）",
+            "  head = (head + 1) % WINDOW;     // 取模保证不越界",
+            "  head = (head + 1) % (WINDOW * 2);   // BUG: 基数翻倍",
+            "PASS", "半数写入落在数组外",
+            note="变体组「越界」之二：仍有取模，但基数不对——比完全去掉更隐蔽"),
+    BugCase("v-oob-03", "runtime", "读越界（循环上界用 WINDOW）",
+            "  for (int i = 1; i < filled; i++) {",
+            "  for (int i = 1; i < WINDOW; i++) {",
+            "PASS", "窗口未满时读到未初始化槽位",
+            note="变体组「越界」之三：读越界，症状是数值异常不是崩溃"),
+]
+
+# ── 变体组 3：除零的两种写法 ────────────────────────────────
+DIV_ZERO_VARIANTS = [
+    BugCase("v-div-01", "runtime", "除零（除数可能为 0）",
+            "  *avg = sum / filled;",
+            "  *avg = sum / (filled - filled);",
+            "PASS", "整数除零 / 浮点 inf",
+            note="变体组「除零」之一：表达式恒为 0"),
+    BugCase("v-div-02", "runtime", "除零（去掉保护分支）",
+            "  if (filled > 0) {", "  if (filled >= 0) {",
+            "PASS", "filled==0 时进入 stats()",
+            note="变体组「除零」之二：保护条件写错一个符号，比整段删掉隐蔽得多"),
+]
+
+# ── 变体组 4：编译错误的多种形态 ────────────────────────────
+COMPILE_VARIANTS = [
+    BugCase("v-cc-01", "compile", "漏分号（结构体成员后）",
+            "  *lo = mn;\n  *hi = mx;", "  *lo = mn\n  *hi = mx;",
+            "PASS", "expected ';'"),
+    BugCase("v-cc-02", "compile", "括号不配对（多一个右括号）",
+            "  if (filled > 0) {", "  if (filled > 0)) {",
+            "PASS", "expected primary-expression"),
+    BugCase("v-cc-03", "compile", "类型不匹配（float 变量传给指针形参）",
+            "  stats(&avg, &lo, &hi);", "  stats(avg, &lo, &hi);",
+            "PASS", "cannot convert float to float*"),
+    BugCase("v-cc-04", "compile", "拼错标准库函数名",
+            "  Serial.println(\"BOOT_OK\");", "  Serial.printLn(\"BOOT_OK\");",
+            "PASS", "no member named printLn"),
+    BugCase("v-cc-05", "compile", "把 const 当变量赋值",
+            "  head = 0;\n  filled = 0;", "  WINDOW = 0;\n  filled = 0;",
+            "PASS", "assignment of read-only variable"),
+    BugCase("v-cc-06", "compile", "缺少右大括号",
+            "  if (filled < WINDOW) filled++;\n}",
+            "  if (filled < WINDOW) filled++;\n",
+            "PASS", "expected '}' at end of input"),
+]
+
+# ── 变体组 5：行为类（能跑但输出不对）──────────────────────
+BEHAVIOR_VARIANTS = [
+    BugCase("v-bh-01", "behavior", "启动标记拼错",
+            "  Serial.println(\"BOOT_OK\");", "  Serial.println(\"BOOT-OK\");",
+            "PASS", "缺期望关键字 BOOT_OK",
+            note="变体组「输出契约」之一：只差一个字符"),
+    BugCase("v-bh-02", "behavior", "STATS 字段名改错",
+            "STATS n=%d avg=%.2f", "STATS count=%d avg=%.2f",
+            "PASS", "有 STATS 但解析不出 n=",
+            note="变体组「输出契约」之二：关键字在但字段名不对"),
+    BugCase("v-bh-03", "behavior", "统计写反（min/max 互换）",
+            "  *lo = mn;\n  *hi = mx;", "  *lo = mx;\n  *hi = mn;",
+            "PASS", "min > max，统计不自洽",
+            note="★ 专打「统计不自洽」那条判据"),
+    BugCase("v-bh-04", "behavior", "平均值算错（除以 WINDOW 而非 filled）",
+            "  *avg = sum / filled;", "  *avg = sum / WINDOW;",
+            "PASS", "窗口未满时 avg 偏小",
+            note="窗口填满后现象消失 —— 考验判定层的时序敏感度"),
+    BugCase("v-bh-05", "behavior", "窗口计数不增长",
+            "  if (filled < WINDOW) filled++;", "  if (filled < 1) filled++;",
+            "PASS", "n 停在 1，窗口永远填不满"),
+    BugCase("v-bh-06", "behavior", "采样值被写死成常量",
+            "  samples[head] = v;", "  samples[head] = 25.0f;",
+            "PASS", "读数恒定，min==max",
+            note="★ 可观测性悖论的同类：源码里看得出来，所以属于代码问题"),
+]
+
+_RAW.extend(NULL_DEREF_VARIANTS + OOB_VARIANTS + DIV_ZERO_VARIANTS +
+            COMPILE_VARIANTS + BEHAVIOR_VARIANTS)
+ALL = [c for c in _RAW if c.enabled]
+DISABLED = [c for c in _RAW if not c.enabled]
