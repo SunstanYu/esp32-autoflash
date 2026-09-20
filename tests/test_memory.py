@@ -66,5 +66,42 @@ chk("FIXER_PROMPT 里有记忆位", "{memory_block}" in fixer.FIXER_PROMPT, True
 chk("FIXER_PROMPT 不再写死 sketch/sketch.ino",
     "sketch/sketch.ino" in fixer.FIXER_PROMPT, False)
 
+
+print("\n★ 同一 fix_round 内的多次决策（自审时发现的 bug）：")
+# fix_round 只在【修复节点】+1，所以一轮里可以走很多步：
+#     诊断 → 再采数据 → 诊断 → 取证 → 诊断 → 改代码   ← 全程同一个 round
+# 第一版按 round 用 .update() 合并，同轮决策互相覆盖，只剩最后一次。
+MULTI = [{"round": 0, "action": "再采数据", "why": "输出可能被截断"},
+         {"round": 0, "action": "查板子", "why": "说不清哪一环断了",
+          "forensics": ["verify_image"]},
+         {"round": 0, "action": "改代码", "why": "镜像一致，那就是代码问题"}]
+MR = [{"round": 0, "compile": "成功", "serial_lines": 12, "reason": "期望关键字缺失"},
+      {"round": 0, "fix": {"edits": [{"file": "/x/a.ino", "old": "A", "new": "B"}]}}]
+mt = memory.timeline(MULTI, MR)
+chk("第一步不被覆盖", "再采数据" in mt, True)
+chk("第二步不被覆盖", "查板子" in mt, True)
+chk("第三步在", "改代码" in mt, True)
+# ★ 取证申请一起丢的话，下一轮会重复申请，白烧一次烧录预算
+chk("取证申请不丢（否则会重复申请白烧预算）", "verify_image" in mt, True)
+chk("三次决策都在", mt.count("→ 选了："), 3)
+chk("顺序不乱", mt.index("再采数据") < mt.index("查板子") < mt.index("改代码"), True)
+
+print("\n其它边界：")
+chk("只有 decisions 没有 rounds 也能渲染",
+    "查板子" in memory.timeline([{"round": 5, "action": "查板子", "why": "x"}], []), True)
+chk("只有 rounds 没有 decisions 也能渲染",
+    "串口 3 行" in memory.timeline([], [{"round": 0, "serial_lines": 3}]), True)
+chk("serial_lines=0 不被当成缺失",
+    "串口 0 行" in memory.timeline([], [{"round": 0, "serial_lines": 0}]), True)
+chk("缺 round 字段默认归 0 不炸",
+    "选了：改代码" in memory.timeline([{"action": "改代码", "why": "x"}], []), True)
+chk("keep 按轮数截断",
+    memory.timeline([{"round": i, "action": "改代码", "why": "x"} for i in range(6)],
+                    [], keep=2).count("第 "), 2)
+chk("edits 缺 new 字段不炸",
+    "a.ino" in memory.timeline(
+        [{"round": 0, "action": "改代码", "why": "x"}],
+        [{"round": 0, "fix": {"edits": [{"file": "/x/a.ino", "old": "A"}]}}]), True)
+
 print(f"\n  {ok} 过 / {fail} 挂")
 sys.exit(1 if fail else 0)
