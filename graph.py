@@ -47,6 +47,13 @@ class S(TypedDict, total=False):
     flash_result: dict
     serial_result: dict
     verdict: str                 # 当前判定 Verdict.value
+    # ★ 2026-09-20 补声明。原先 n_read_serial 写它、n_diagnose 读它，
+    # 但【S 里没有】—— langgraph 对未声明 channel 的处理是静默丢弃
+    # （只在日志留一行 wrote to unknown channel）。
+    # 后果：诊断节点 prompt 的 {details} 槽位一直是 {}，
+    # 判定的六条 checks 从没到过模型眼前。308 条断言一条都没抓到，
+    # 直到写了 tests/test_state_contract.py。
+    verdict_details: dict        # 判定的逐条 checks，喂给诊断节点
     reason: str                  # 判定依据
     fix_hint: str                # 给修复节点的线索
     fix_round: int               # 已修复轮次
@@ -308,6 +315,15 @@ async def n_diagnose(s: S) -> dict:
                           "forensics": d.forensics}]}
     if d.forensics:
         ret["forensics_request"] = list(dict.fromkeys(d.forensics))
+
+    # ★ 2026-09-20 接上。S 里一直声明着 serial_duration、n_read_serial 也一直
+    # 在读，但【全仓库没有任何一处写它】——「再采数据可以调长采集时间」
+    # 这个功能从来没接通过，每次都是默认 10 秒。
+    # 模型选「再采数据」的理由通常就是「输出可能被截断」，而它恰恰调不长。
+    if d.action == "再采数据":
+        cur = int(s.get("serial_duration") or 10)
+        ret["serial_duration"] = min(cur * 2, 60)   # 翻倍，上限 60s
+        _log(f"    [再采数据] 采集时长 {cur}s → {ret['serial_duration']}s")
     if d.infra_error:
         ret.update({"infra_error": d.infra_error,
                     "verdict": Verdict.ASK_HUMAN.value,

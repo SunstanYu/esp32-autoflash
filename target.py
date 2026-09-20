@@ -51,6 +51,17 @@ class Target:
     hardware_present: tuple[str, ...] = ()
     expected_absent: tuple[str, ...] = ()
     allow_root: str = ""                  # 授予 embedded-mcp 的目录边界；空 = 用 PROJECT_ROOT
+
+    # ★ 2026-09-20 补。graph.py 一直用 getattr(target, "reenumerates_after_flash", True)
+    # 读它，但【三个档案都没有这个属性】—— getattr 永远返回默认 True。
+    # 也就是说「档案说这块板本来就不换 VID，那就别拿 VID 判，返回 None 不猜」
+    # 那道保险【根本没接上】。对这块原生 USB 的板子结论碰巧是对的，
+    # 但换一块外挂 USB 转串口芯片的板子就会给出错误的理由。
+    #
+    # 含义：烧录后应用接管 USB、重新枚举成厂商 VID。
+    # 原生 USB（ESP32-S3 TinyUSB）为 True；外挂 CP2102 那类为 False —— 那种板子
+    # VID 恒定，这个信号不存在，判定层必须放弃用它归因。
+    reenumerates_after_flash: bool = True
     notes: str = ""
 
 
