@@ -167,16 +167,51 @@ async def n_read_serial(s: S) -> dict:
                            board_desc=board_desc,
                            board_reenumerates=getattr(
                                _tgt.current(), "reenumerates_after_flash", True))
+    _raw = r.get("输出", "") or ""
+    MAX_KEEP = 200_000
+
+    # ★ 基线差分：把「没人预先想到要检查」的变化挑出来。
+    # 它【不改判定】—— 只产出警告。判定必须保持确定可复现，
+    # 否则评测那 30 条用例的修复率会变成噪声。
+    # 差分的作用是把值得固化成 fail_markers 的东西送到人眼前。
+    import baseline as _bl
+    _tid = _tgt.current().id
+    diff = _bl.compare(_tid, _raw)
+    diff_text = _bl.describe(diff)
+
     _log(f"   行数={r.get('行数')} → {j.reason}")
+    if diff_text:
+        _log("   ⚠ 基线差分（仅提示，不影响判定）：")
+        for line in diff_text.splitlines():
+            _log(f"      {line}")
+
+    # 基线只在【通过】时更新 —— 基线必须是「已知好」的那一跑，
+    # 拿失败的输出当基线，下次就永远比不出问题了。
+    if j.verdict == judge.Verdict.PASS:
+        _bl.save(_tid, _raw)
     # 这一轮走完了，落一条结构化记录（评测数据源）
+    # ★ 原始串口必须留档（2026-09-20 补）
+    #
+    # 之前这里只记行数和一串 true/false。问题在跑完 a8-tasks-4 之后才显形：
+    # 判定说「四条判据全部满足」，但【固件到底打了什么，记录里一个字都没有】。
+    #
+    # 三个后果：
+    #   · 判错了没法复查 —— 只能重跑一次，而重跑要重新烧录
+    #   · 判据改进之后，没法拿历史运行回溯重判
+    #   · 基线差分根本没法做 —— 那个功能的前提就是存着历史输出
+    #
+    # 一次采集通常几 KB，留档的代价可以忽略；丢掉证据的代价是重跑硬件。
     record = {
         "round": s.get("fix_round", 0),
         "compile": s.get("compile_result", {}).get("编译结果"),
         "flash": s.get("flash_result", {}).get("烧录结果"),
         "serial_lines": r.get("行数"),
+        "serial": _raw[-MAX_KEEP:],          # 超长只留尾部——启动横幅在头部时会丢，
+        "serial_truncated": len(_raw) > MAX_KEEP,   # 所以显式标注截断过
         "verdict": j.verdict.value,
         "reason": j.reason,
         "checks": j.details,
+        "baseline_diff": diff or None,
     }
     return {"serial_result": r, "verdict": j.verdict.value, "reason": j.reason,
             "fix_hint": j.fix_hint, "verdict_details": j.details, "rounds": [record],
