@@ -117,9 +117,15 @@ print()
 print("\n诊断层的能力边界（2026-09-20 挪了一格）")
 import diagnose as _dg
 _o = _dg._options()
-# ★ 边界的判据不是「硬件 vs 源码」，是【会不会改变世界】。
-# board_identity 只查主机侧 USB 描述符，和 Read 是同一类东西。
-check("board_identity 直接给模型", "mcp__probe__board_identity" in _o.allowed_tools, True)
+# ★ board_identity 做成工具试过，当天就撤了。
+# 管道是通的（直接叫它调能调通），但真实场景里：① 模型不主动调
+# （工具是 deferred 的，要先 ToolSearch）；② 更糟的是它【假装调过了】——
+# 实测它给出的理由是「board_identity 显示已枚举成 Adafruit VID」，
+# 而打桩计数显示这个函数一次都没被调用。它编了一个观察结果当决策依据。
+# 既然免费，就不该由模型决定要不要查 —— 代码每轮查好塞进 prompt。
+check("board_identity 不再是工具（避免「假装查过」）",
+      any("board_identity" in t for t in _o.allowed_tools), False)
+check("改由代码每轮自动查", "239A" in _dg._board_now() or "设备" in _dg._board_now(), True)
 check("仍然没有 Edit", any("Edit" in t for t in _o.allowed_tools), False)
 check("仍然没有 Bash", any("Bash" in t for t in _o.allowed_tools), False)
 # ★ 破坏性取证【不能】做成工具：它停掉运行中的应用，而闭环必须随后重烧恢复，

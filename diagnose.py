@@ -122,12 +122,8 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
 
 {forensics}
 
-其中 **board_identity 你可以【现在就调用】** —— 它是一个工具
-（`mcp__probe__board_identity`），无副作用、不占串口、不花预算。
-说不清「代码没打日志」还是「芯片根本没运行」时，先调它，
-再据结果决定这一轮选什么动作，不必花一整轮去换这一条信息。
-
-其余三项要选「查板子」动作来申请。规则：
+board_identity 已经【替你查好了】，见上面「板子此刻的 USB 身份」——
+不用申请，也不要声称你查过别的。其余三项要选「查板子」动作来申请。规则：
 
   · 结果会在【下一轮】回到你手里（见上面「已经查到的板子信息」），
     然后你可以据此再选动作。所以这是一个可以反复用的取信息手段，不是一次性的。
@@ -137,6 +133,15 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
   · 说不清「哪一环断了」就去查，别硬猜 —— 这套闭环栽过的最大一次，
     就是在「芯片根本没运行」的情况下连查三轮源码，
     而读回板上镜像比对这一个动作，当场就能排除一整类假设。
+
+## 板子此刻的 USB 身份（每轮自动查，无需申请）
+
+{board_now}
+
+原生 USB 的 ESP32 板子，应用跑起来会接管 USB 换成【厂商 VID】
+（这块板是 Adafruit 0x239A）。如果这里仍是 Espressif 0x303A 的
+「USB JTAG_serial debug unit」，说明【应用从未运行】，
+串口为空不是固件缺日志。如果这里一个设备都没有，芯片可能进了深睡。
 
 ## 已经查到的板子信息
 
@@ -181,46 +186,45 @@ class Decision:
 #     破坏性取证      ❌  要 esptool 进下载模式 = 停掉运行中的应用，
 #                        而且闭环必须随后重烧恢复 —— 这件事图得知道，
 #                        所以它只能是【提议】，由「查板子」节点执行
-#     board_identity  ✅  ← 2026-09-20 加
-#
-# 【为什么 board_identity 可以直接给】
-# 判定边界不是「硬件 vs 源码」，是【会不会改变世界】。
-# board_identity 只是主机侧查一次 USB 描述符，不和板子通信、
-# 不占串口、不花预算、不需要任何恢复动作。它和 Read 是同一类东西。
-#
-# 而它回答的问题恰恰是最关键的那个：【应用到底启动了没有】。
-# 原生 USB 的板子，应用跑起来会接管 USB 换成厂商 VID。
-# 「代码没打日志」和「芯片根本没运行」在串口上完全同构，
-# 而这一次查询就能把它们分开 —— 2026-09-20 连查三轮源码，栽的就是这个。
-#
-# 做成工具（而不是等下一轮）的意义：模型可以在【同一次推理里】
-# 先查、再据此决定下一步，不必花一轮去换一条信息。
-# 每轮 diagnose 都是新会话，能省一轮就是省一次记忆重建。
+#     board_identity  —— 见下面那段，结论是【不做成工具，直接塞进 prompt】
 DIAGNOSE_TOOLS = ["Read", "Grep", "Glob"]
 
 
-def _probe_server():
-    """把 board_identity 包成进程内 MCP 工具。"""
-    from claude_agent_sdk import create_sdk_mcp_server, tool
+# ★ board_identity 做成工具试过，撤了（2026-09-20 当天验证后推翻自己）
+#
+# 它确实满足「不改变世界」这条边界，管道也是通的（直接叫它调，它能调通、
+# 返回真实数据）。但在真实的诊断场景里跑，出了两个问题：
+#
+#   ① 模型【没去调】。工具是 deferred 的，要先 ToolSearch 才能发现，
+#      而它在推理里通常不会主动多走这一步。
+#   ② 更糟的是，它【假装调过了】——一次实测里它给出的理由是
+#      「board_identity 显示已枚举成 Adafruit VID，说明应用确实在跑」，
+#      而打桩计数显示这个函数【一次都没被调用】。
+#      也就是说：它编了一个观察结果，还拿它当决策依据。
+#
+# 第二条是危险的。整套设计的前提是「归因必须有证据来源」，
+# 而一个可选的工具给了模型「声称有证据」的空间。
+#
+# 既然它免费（主机侧查一次 USB 描述符，不通信、不占串口、不花预算），
+# 那就【不该由模型决定要不要查】——代码每次都查好，把事实直接写进 prompt。
+# 确定、零成本、而且没有「假装查过」的余地。
+#
+# 破坏性那三项仍然是提议制，因为它们有代价，必须由图来安排恢复。
 
-    @tool("board_identity", "查板子当前的 USB 身份（VID/PID/产品名）。"
-                            "原生 USB 的 ESP32 板子，应用跑起来后会接管 USB 换成厂商 VID；"
-                            "仍是 Espressif ROM 的 VID 说明应用从未运行。"
-                            "无副作用、不占串口、不花预算。", {})
-    async def _bi(args):
-        import json as _j
-        return {"content": [{"type": "text",
-                             "text": _j.dumps(_forensics.board_identity(),
-                                              ensure_ascii=False)}]}
 
-    return create_sdk_mcp_server(name="probe", version="1.0.0", tools=[_bi])
+def _board_now() -> str:
+    """每次诊断都查一次，结果直接进 prompt。查不到也如实说。"""
+    import json as _j
+    try:
+        return _j.dumps(_forensics.board_identity(), ensure_ascii=False)[:500]
+    except Exception as e:
+        return f"（查询失败：{type(e).__name__}）"
 
 
 def _options() -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         cwd=config.PROJECT_ROOT,
-        mcp_servers={"probe": _probe_server()},
-        allowed_tools=list(DIAGNOSE_TOOLS) + ["mcp__probe__board_identity"],
+        allowed_tools=list(DIAGNOSE_TOOLS),
         permission_mode="acceptEdits",   # 只读工具，无 Edit 可接受
         model=config.AGENT_MODEL,
     )
@@ -280,6 +284,7 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
         window=judge.WINDOW_TARGET,
         actions=actions_txt,
         forensics_seen=fx_seen,
+        board_now=_board_now(),
         # 入口文件名从档案取。写死 "sketch/sketch.ino" 是占位固件的名字，
         # 换了被测工程之后会把模型直接引到不存在的文件上 ——
         # 2026-09-20 实测它就是被这么引去查一个根本不存在的 waitForHost()。
