@@ -144,6 +144,21 @@ def build_index(max_pages: int | None = None, force: bool = False) -> dict:
             "页数": len(pages), "字符": len(raw),
             "剔除目录行": dropped, "分块数": len(chunks)}
 
+    # ★ 拆粘连词（B7）。必须在【所有块都提取完】之后做：
+    #   词表是从这批文本里【本来就带空格】的词统计出来的，
+    #   先有完整语料才有词表，先有词表才能拆。
+    import deglue
+    deglue.prepare([c["text"] for c in all_chunks])
+    n_fixed = n_words = 0
+    for c in all_chunks:
+        fixed, k = deglue.deglue(c["text"])
+        if k:
+            n_fixed += 1
+            n_words += k
+            c["text"] = fixed
+    stats["拆粘连词的块"] = n_fixed
+    stats["拆开的粘连词"] = n_words
+
     stats["总块数"] = len(all_chunks)
     INDEX_JSON.write_text(json.dumps(
         {"stats": stats, "chunks": all_chunks}, ensure_ascii=False), encoding="utf-8")
