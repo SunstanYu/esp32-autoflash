@@ -121,7 +121,12 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
 
 {forensics}
 
-选「查板子」时，在 forensics 字段里列出你要哪几项。规则：
+其中 **board_identity 你可以【现在就调用】** —— 它是一个工具
+（`mcp__probe__board_identity`），无副作用、不占串口、不花预算。
+说不清「代码没打日志」还是「芯片根本没运行」时，先调它，
+再据结果决定这一轮选什么动作，不必花一整轮去换这一条信息。
+
+其余三项要选「查板子」动作来申请。规则：
 
   · 结果会在【下一轮】回到你手里（见上面「已经查到的板子信息」），
     然后你可以据此再选动作。所以这是一个可以反复用的取信息手段，不是一次性的。
@@ -172,19 +177,120 @@ class Decision:
 #     Read/Grep/Glob  ✅  看得见 sketch.ino，才谈得上判断「是不是代码写坏的」
 #     Edit/Write      ❌  改代码是「修复」节点的职责
 #     Bash            ❌  能绕过一切护栏
-#     MCP 硬件工具    ❌  有副作用、有预算，必须由 LangGraph 节点调
+#     破坏性取证      ❌  要 esptool 进下载模式 = 停掉运行中的应用，
+#                        而且闭环必须随后重烧恢复 —— 这件事图得知道，
+#                        所以它只能是【提议】，由「查板子」节点执行
+#     board_identity  ✅  ← 2026-09-20 加
 #
-# 边界仍然成立：诊断层【只看不动】，所有会改变世界的动作还在代码手里。
+# 【为什么 board_identity 可以直接给】
+# 判定边界不是「硬件 vs 源码」，是【会不会改变世界】。
+# board_identity 只是主机侧查一次 USB 描述符，不和板子通信、
+# 不占串口、不花预算、不需要任何恢复动作。它和 Read 是同一类东西。
+#
+# 而它回答的问题恰恰是最关键的那个：【应用到底启动了没有】。
+# 原生 USB 的板子，应用跑起来会接管 USB 换成厂商 VID。
+# 「代码没打日志」和「芯片根本没运行」在串口上完全同构，
+# 而这一次查询就能把它们分开 —— 2026-09-20 连查三轮源码，栽的就是这个。
+#
+# 做成工具（而不是等下一轮）的意义：模型可以在【同一次推理里】
+# 先查、再据此决定下一步，不必花一轮去换一条信息。
+# 每轮 diagnose 都是新会话，能省一轮就是省一次记忆重建。
 DIAGNOSE_TOOLS = ["Read", "Grep", "Glob"]
+
+
+def _probe_server():
+    """把 board_identity 包成进程内 MCP 工具。"""
+    from claude_agent_sdk import create_sdk_mcp_server, tool
+
+    @tool("board_identity", "查板子当前的 USB 身份（VID/PID/产品名）。"
+                            "原生 USB 的 ESP32 板子，应用跑起来后会接管 USB 换成厂商 VID；"
+                            "仍是 Espressif ROM 的 VID 说明应用从未运行。"
+                            "无副作用、不占串口、不花预算。", {})
+    async def _bi(args):
+        import json as _j
+        return {"content": [{"type": "text",
+                             "text": _j.dumps(_forensics.board_identity(),
+                                              ensure_ascii=False)}]}
+
+    return create_sdk_mcp_server(name="probe", version="1.0.0", tools=[_bi])
 
 
 def _options() -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         cwd=config.PROJECT_ROOT,
-        allowed_tools=list(DIAGNOSE_TOOLS),
+        mcp_servers={"probe": _probe_server()},
+        allowed_tools=list(DIAGNOSE_TOOLS) + ["mcp__probe__board_identity"],
         permission_mode="acceptEdits",   # 只读工具，无 Edit 可接受
         model=config.AGENT_MODEL,
     )
+
+
+def _timeline(decisions: list, rounds: list, keep: int = 3) -> str:
+    """把前几轮拼成一条【时间线】喂回给模型。
+
+    ★ 为什么要做这个（2026-09-20）
+    每一轮 diagnose 都是一个【全新的 SDK 会话】，上一轮的推理过程不存在了。
+    模型能记住的，只有我们显式序列化进 prompt 的那些东西。
+
+    而第一版只塞了一行：
+
+        第N轮：选了「改代码」—— <理由>
+
+    没有【实际改了什么】（edits 存在 rounds 里，但从不回流），
+    也没有【改完之后发生了什么】。于是模型可能连着三轮选「改代码」，
+    每轮都不知道上轮动了哪里、为什么没用 —— 它在重复一个自己看不见的失败。
+
+    这比「取证结果没喂回去」更严重：取证是新增能力，而这个是
+    闭环本来就有、却一直没接上的信息。
+
+    所以按轮次把四件事串起来：判定 → 选了什么 → 实际做了什么 → 结果如何。
+    """
+    by_round: dict = {}
+    for r in rounds or []:
+        by_round.setdefault(r.get("round", 0), {}).update(r)
+    for d in decisions or []:
+        by_round.setdefault(d.get("round", 0), {}).update(
+            {"action": d.get("action"), "why": d.get("why"),
+             "forensics": d.get("forensics")})
+
+    if not by_round:
+        return ""
+
+    out = ["之前几轮发生了什么（这是你唯一的记忆 —— 每轮都是新会话）："]
+    for rn in sorted(by_round)[-keep:]:
+        r = by_round[rn]
+        out.append(f"\n  第 {rn} 轮")
+        if r.get("reason"):
+            out.append(f"    判定：{str(r['reason'])[:160]}")
+        if r.get("action"):
+            out.append(f"    选了：{r['action']} —— {str(r.get('why',''))[:120]}")
+        if r.get("forensics"):
+            out.append(f"    申请取证：{r['forensics']}")
+
+        fix = r.get("fix") or {}
+        edits = fix.get("edits") or []
+        if r.get("action") == "改代码" or edits:
+            if not edits:
+                # ★ 0 处改动是重要信号：模型说要改却没动手。
+                # 不说出来的话，下一轮它会以为改过了。
+                out.append("    实际改动：【0 处】—— 上一轮说要改代码，但一个字都没动")
+            else:
+                out.append(f"    实际改动：{len(edits)} 处")
+                for e in edits[:3]:
+                    import os as _os
+                    out.append(f"      · {_os.path.basename(e.get('file',''))}: "
+                               f"{str(e.get('old',''))[:70]}  →  {str(e.get('new',''))[:70]}")
+
+        res = []
+        if r.get("compile"):
+            res.append(f"编译{r['compile']}")
+        if r.get("flash"):
+            res.append(f"烧录{r['flash']}")
+        if r.get("serial_lines") is not None:
+            res.append(f"串口 {r['serial_lines']} 行")
+        if res:
+            out.append(f"    结果：{' / '.join(res)}")
+    return "\n".join(out) + "\n"
 
 
 def _parse(text: str) -> Decision:
@@ -219,6 +325,7 @@ def _parse(text: str) -> Decision:
 
 async def decide(*, fix_round: int, max_rounds: int, reason: str,
                  details: dict, fix_hint: str, history: list,
+                 rounds: list | None = None,
                  forensics_seen: dict | None = None,
                  log=print) -> Decision:
     """让模型决定下一步。
@@ -226,14 +333,7 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
     forensics_seen：之前几轮「查板子」拿到的证据。必须喂回去 ——
     否则模型申请了取证却看不到结果，会一遍遍重复申请同一项。
     """
-    hist = ""
-    if history:
-        lines = []
-        for h in history[-4:]:
-            if "action" in h:
-                lines.append(f"  第{h.get('round', '?')}轮：选了「{h['action']}」—— {h.get('why','')}")
-        if lines:
-            hist = "之前几轮的决策：\n" + "\n".join(lines) + "\n"
+    hist = _timeline(history, rounds)
 
     actions_txt = "\n".join(f"  · {k}：{v}" for k, v in ACTIONS.items())
 

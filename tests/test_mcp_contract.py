@@ -114,5 +114,21 @@ else:
     print("⑤ 【在线】已跳过（加 --live 启用；只调 tools/list，不碰硬件）")
 
 print()
-print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
+print("\n诊断层的能力边界（2026-09-20 挪了一格）")
+import diagnose as _dg
+_o = _dg._options()
+# ★ 边界的判据不是「硬件 vs 源码」，是【会不会改变世界】。
+# board_identity 只查主机侧 USB 描述符，和 Read 是同一类东西。
+check("board_identity 直接给模型", "mcp__probe__board_identity" in _o.allowed_tools, True)
+check("仍然没有 Edit", any("Edit" in t for t in _o.allowed_tools), False)
+check("仍然没有 Bash", any("Bash" in t for t in _o.allowed_tools), False)
+# ★ 破坏性取证【不能】做成工具：它停掉运行中的应用，而闭环必须随后重烧恢复，
+#   这件事图得知道。工具调用对图是不可见的，所以它只能是提议。
+for bad in ("verify_image", "otadata", "partition_table"):
+    check(f"{bad} 不在工具里（必须走「查板子」动作）",
+          any(bad in t for t in _o.allowed_tools), False)
+
 sys.exit(1 if fails else 0)
+
+
+print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")

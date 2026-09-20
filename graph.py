@@ -295,6 +295,9 @@ async def n_diagnose(s: S) -> dict:
         fix_round=rnd, max_rounds=judge.MAX_FIX_ROUNDS,
         reason=s.get("reason", ""), details=s.get("verdict_details", {}),
         fix_hint=s.get("fix_hint", ""), history=s.get("decisions", []),
+        # ★ rounds 带着【实际改了什么】和【改完结果如何】。
+        # 不带的话模型只知道自己选过「改代码」，不知道改了哪里、为什么没用。
+        rounds=s.get("rounds", []),
         # ★ 把已经查到的板子信息喂回去。不喂的话模型看不到自己申请的结果，
         # 会一遍遍重复申请同一项，白烧预算。
         forensics_seen=s.get("forensics_result"),

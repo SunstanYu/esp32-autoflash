@@ -362,5 +362,29 @@ check("决策预算用尽时不再派发动作",
       graph.after_diagnose({"action": "查板子",
                             "decisions": [{}] * judge.MAX_DECISIONS}), "问人")
 
+print("⑱ 工作记忆：每轮都是新会话，模型只记得我们序列化进 prompt 的东西")
+_R = [
+    {"round": 0, "compile": "成功", "flash": "成功", "serial_lines": 0,
+     "reason": "串口输出为空"},
+    {"round": 0, "fix": {"edits": [{"file": "/x/spdl_build.ino",
+                                    "old": "Serial.begin(9600);",
+                                    "new": "Serial.begin(115200);"}]}},
+    {"round": 1, "fix": {"edits": []}},
+]
+_D = [{"round": 0, "action": "改代码", "why": "波特率可能不对"},
+      {"round": 1, "action": "改代码", "why": "再看看 setup"},
+      {"round": 2, "action": "查板子", "why": "说不清", "forensics": ["verify_image"]}]
+_tl = _dg._timeline(_D, _R)
+
+# ★ 这四条是第一版缺的：它只塞了「第N轮选了什么」，
+#   模型不知道上轮改了哪里、结果如何，于是会重复一个自己看不见的失败。
+check("带上实际改动的内容", "Serial.begin(115200)" in _tl, True)
+check("带上改动的文件名", "spdl_build.ino" in _tl, True)
+check("带上每轮结果", "串口 0 行" in _tl, True)
+check("0 处改动要说破（否则下轮以为改过了）", "【0 处】" in _tl, True)
+check("带上取证申请", "verify_image" in _tl, True)
+check("空输入不炸", _dg._timeline([], []), "")
+check("只保留最近几轮", _tl.count("第 "), 3)
+
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)
