@@ -44,7 +44,9 @@ async def main() -> int:
     async with EmbeddedMCP() as mcp:
         graph.bind(mcp)
         final = await app.ainvoke(
-            {"fix_round": 0, "rounds": [], "decisions": []},
+            # run_id 进 State：基线要记住自己是哪一跑留下的，
+            # 否则「这基线哪来的」只能靠时间戳猜
+            {"fix_round": 0, "rounds": [], "decisions": [], "run_id": run_id},
             config={"recursion_limit": RECURSION_LIMIT})
 
     elapsed = time.time() - t0

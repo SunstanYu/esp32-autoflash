@@ -52,6 +52,7 @@ class S(TypedDict, total=False):
     human_todo: dict             # ASK_HUMAN 时给人的结构化待办
     human_retry: int             # 人工干预后重试了几次（防止无限等下去）
     human_resume: str            # 人做完之后从哪个节点继续
+    run_id: str                  # 本次运行标识（基线留档要记来源）
 
     # --- 决策相关（agent 自主性所在）---
     action: str                  # 诊断节点选的动作
@@ -175,8 +176,8 @@ async def n_read_serial(s: S) -> dict:
     # 否则评测那 30 条用例的修复率会变成噪声。
     # 差分的作用是把值得固化成 fail_markers 的东西送到人眼前。
     import baseline as _bl
-    _tid = _tgt.current().id
-    diff = _bl.compare(_tid, _raw)
+    _t = _tgt.current()
+    diff = _bl.compare(_t.id, _raw, _t)
     diff_text = _bl.describe(diff)
 
     _log(f"   行数={r.get('行数')} → {j.reason}")
@@ -185,10 +186,14 @@ async def n_read_serial(s: S) -> dict:
         for line in diff_text.splitlines():
             _log(f"      {line}")
 
-    # 基线只在【通过】时更新 —— 基线必须是「已知好」的那一跑，
-    # 拿失败的输出当基线，下次就永远比不出问题了。
+    # ★ 基线【不会】被自动吸收。
+    #
+    # 只有第一次（没有基线）和差分为空时才刷新。差分非空说明
+    # 「输出变了，但四条判据没管」—— 这正是最该被人看到的情况，
+    # 默默写进基线等于把它埋掉，下一轮就比不出来了。
+    # 温水煮青蛙靠的就是每一步都被默默接受。
     if j.verdict == judge.Verdict.PASS:
-        _bl.save(_tid, _raw)
+        _log(f"   基线：{_bl.update(_t.id, _raw, _t, {'run_id': s.get('run_id')})}")
     # 这一轮走完了，落一条结构化记录（评测数据源）
     # ★ 原始串口必须留档（2026-09-20 补）
     #
