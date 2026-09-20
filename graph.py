@@ -26,6 +26,8 @@ from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+import forensics as _forensics
+import json
 import judge
 import review as _rv
 from judge import Verdict
@@ -55,6 +57,8 @@ class S(TypedDict, total=False):
     human_resume: str            # 人做完之后从哪个节点继续
     run_id: str                  # 本次运行标识
     review: dict                 # PASS 复审的结果（不影响 outcome）
+    forensics_request: list      # 诊断节点申请的板子取证（在终止路径上才执行）
+    forensics_result: dict       # 取证结果，附进给人的报告
 
     # --- 决策相关（agent 自主性所在）---
     action: str                  # 诊断节点选的动作
@@ -244,7 +248,13 @@ async def n_diagnose(s: S) -> dict:
         log=_log)
     ret = {"action": d.action, "action_why": d.why, "action_note": d.note,
            "decisions": [{"round": rnd, "action": d.action, "why": d.why,
-                          "reason_seen": s.get("reason", "")}]}
+                          "reason_seen": s.get("reason", ""),
+                          "forensics": d.forensics}]}
+    if d.forensics:
+        # 只记下申请，【不在这里执行】—— 破坏性取证会停掉运行中的应用。
+        _log(f"    [取证申请] {d.forensics}（这一跑结束时执行）")
+        ret["forensics_request"] = list(
+            dict.fromkeys(list(s.get("forensics_request") or []) + d.forensics))
     if d.infra_error:
         ret.update({"infra_error": d.infra_error,
                     "verdict": Verdict.ASK_HUMAN.value,
@@ -330,21 +340,51 @@ def _ask_human(todo: dict) -> bool:
 
 
 async def n_wait_human(s: S) -> dict:
-    todo = s.get("human_todo") or {}
+    todo = dict(s.get("human_todo") or {})
     tried = s.get("human_retry", 0)
 
+    # ★ 板子取证在这里做，不在闭环中途做。
+    #
+    # 这些取证要 esptool 进下载模式 = 停掉正在运行的应用。实测一次 8KB 读取
+    # 就能把应用干掉，而且复位救不回来。放在中途做，后面几轮读到的全是空串口，
+    # 然后 agent 开始「修」一个不存在的问题 —— 那正是 2026-09-20 白烧三轮
+    # 那个剧本、由工具自己捅出来的版本。
+    #
+    # 到这一步这一跑本来就要结束了，破坏运行状态不再有代价。
+    fx_out: dict = {}
+    want = list(dict.fromkeys(["board_identity"] + list(s.get("forensics_request") or [])))
+    if want and not s.get("forensics_result"):
+        port = ((s.get("serial_result") or {}).get("端口")
+                or (s.get("flash_result") or {}).get("端口"))
+        build = (s.get("compile_result") or {}).get("构建产物")
+        bin_path = None
+        if build:
+            import glob as _g
+            c = _g.glob(os.path.join(build, "*.ino.bin"))
+            bin_path = c[0] if c else None
+        _log("\n[取证] 这一跑要结束了，顺手把说不清的那几环查实")
+        fx_out = _forensics.run(want, port=port, build_bin=bin_path, log=_log)
+        for k, v in fx_out.items():
+            _log(f"   {k}: {json.dumps(v, ensure_ascii=False)[:300]}")
+        # 破坏性取证做完，板子已经不在运行态了 —— 待办里必须说这件事，
+        # 否则人按了 RESET 还纳闷「刚才不是好好的吗」。
+        if _forensics.destructive(want):
+            todo["动作"] = (todo.get("动作", "") +
+                            "（注意：取证已把芯片带进下载模式，必须按 RESET 才能恢复运行）")
+
+    base = {"forensics_result": fx_out} if fx_out else {}
     if not todo.get("做完之后"):
-        return {}                        # 没有可恢复的路径，直接收摊
+        return base                      # 没有可恢复的路径，直接收摊
     if tried >= MAX_HUMAN_RETRY:
         _log(f"\n（已经请你介入 {tried} 次仍未通过，不再等了）")
-        return {}
+        return base
     if not _interactive():
         _log(f"\n⏸ 需要人工：{todo.get('动作')}（非交互模式，不等待）")
-        return {}
+        return base
 
     if not _ask_human(todo):
-        return {}
-    return {"human_retry": tried + 1, "human_resume": todo["做完之后"]}
+        return base
+    return {**base, "human_retry": tried + 1, "human_resume": todo["做完之后"]}
 
 
 def after_wait_human(s: S) -> str:
@@ -374,6 +414,12 @@ async def n_done(s: S) -> dict:
         td = s.get("human_todo") or {}
         if td.get("动作"):
             msg += f"\n   → 你要做的：{td['动作']}"
+        # 取证的【结论】要跟着报告一起给人 —— 原始 dict 没人愿意读，
+        # 有用的是「板上跑的就是本地这份构建」这样一句话。
+        for k, v in (s.get("forensics_result") or {}).items():
+            concl = (v or {}).get("结论") or (v or {}).get("错误")
+            if concl:
+                msg += f"\n   [取证] {k}：{concl}"
     _log(f"\n=== 闭环结束：{msg} ===")
     return {"outcome": outcome, "final_message": msg}
 

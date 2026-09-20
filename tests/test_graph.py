@@ -243,6 +243,12 @@ import os as _os
 
 _TODO = {"动作": "按一下 RESET", "为什么": "停在下载模式", "做完之后": "读串口"}
 
+# ★ 桩掉取证。board_identity 虽然无副作用，但它会去查真实 USB ——
+# 一个「插了板子才过」的单测是坏测试：它在 CI 上必挂，
+# 而且挂的原因和被测逻辑毫无关系。
+import forensics as _fx_mod
+_fx_mod.board_identity = lambda: {"设备": [], "结论": "(桩)"}
+
 
 def _wait(state):
     return _aio.get_event_loop().run_until_complete(graph.n_wait_human(state))
@@ -251,17 +257,17 @@ def _wait(state):
 _os.environ["ESP32_AUTOFLASH_INTERACTIVE"] = "0"
 # ★ 评测批跑必须跳过等待 —— 否则 30 条用例会被第一个卡住的堵死
 _r = _wait({"human_todo": _TODO, "human_retry": 0})
-check("非交互模式不等待", _r, {})
+check("非交互模式不等待（不返回恢复路径）", "human_resume" in _r, False)
 check("非交互 → 收摊", graph.after_wait_human({"human_todo": _TODO}), "结束")
 
 # 重试次数用完
 _r2 = _wait({"human_todo": _TODO, "human_retry": graph.MAX_HUMAN_RETRY})
-check("请人介入超过上限后不再等", _r2, {})
+check("请人介入超过上限后不再等", "human_resume" in _r2, False)
 
 # 没有可恢复路径（比如「换块板子」）——做完也没法原地续跑
 _r3 = _wait({"human_todo": {"动作": "换块板子", "为什么": "芯片烧了", "做完之后": ""},
              "human_retry": 0})
-check("无恢复路径 → 直接收摊", _r3, {})
+check("无恢复路径 → 直接收摊", "human_resume" in _r3, False)
 
 # ★ 恢复入口必须是【读串口】而不是【编译】：
 #   这类待办不改代码也不改 flash 内容，重烧一次纯属浪费还白吃烧录预算
@@ -295,6 +301,37 @@ _done = _aio.get_event_loop().run_until_complete(graph.n_done({
 check("复审有异议不改 outcome", _done["outcome"], "PASS")
 check("但异议要出现在结论里", "复审有异议" in _done["final_message"], True)
 check("异议内容也要显示", "task stalled" in _done["final_message"], True)
+
+print("⑯ 板子取证：模型提议，图在终止路径上执行")
+import forensics as _fx
+import diagnose as _dg
+
+check("免费那档不含破坏性", _fx.destructive(["board_identity"]), [])
+check("其余三项都是破坏性",
+      sorted(_fx.destructive(list(_fx.CATALOG))),
+      ["otadata", "partition_table", "verify_image"])
+
+# ★ 模型的申请只是【记下来】，不在当轮执行 ——
+# 破坏性取证会停掉运行中的应用，实测一次 8KB 读取就能干掉它且复位救不回来。
+_d = _dg._parse('{"action": "升级给人", "why": "说不清哪一环断了", '
+                '"forensics": ["verify_image", "otadata"]}')
+check("解析出取证申请", _d.forensics, ["verify_image", "otadata"])
+check("没写 forensics 时是空列表",
+      _dg._parse('{"action": "改代码", "why": "x"}').forensics, [])
+check("forensics 不是列表时也不炸",
+      _dg._parse('{"action": "改代码", "why": "x", "forensics": "verify"}').forensics, [])
+
+# 取证结论要出现在给人的报告里
+_msg = _aio.get_event_loop().run_until_complete(graph.n_done({
+    "verdict": "ask_human", "reason": "串口为空",
+    "human_todo": {"动作": "按一下 RESET"},
+    "forensics_result": {"verify_image": {"结论": "板上跑的就是本地这份构建"}}}))
+check("取证结论进报告", "板上跑的就是本地这份构建" in _msg["final_message"], True)
+check("待办也还在", "按一下 RESET" in _msg["final_message"], True)
+
+# 诊断节点的提示词里，入口文件名必须来自档案而不是写死 sketch.ino
+check("入口文件名来自档案（不写死）",
+      _dg._entry_name().endswith(".ino"), True)
 
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

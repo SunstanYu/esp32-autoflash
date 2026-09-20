@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
                               ClaudeSDKClient, ClaudeSDKError, ResultMessage,
@@ -30,6 +30,14 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
 
 import config
 import fixer
+import forensics as _forensics
+import target as _target
+
+
+def _entry_name() -> str:
+    import os as _os
+    t = _target.current()
+    return _os.path.basename(t.sketch_dir.rstrip("/")) + ".ino"
 import judge
 
 # ─────────────────────────── 动作菜单（模型只能从这里选）
@@ -67,11 +75,12 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
 
 要求：
 1. 只输出一个 JSON，不要有别的文字。格式：
-   {{"action": "动作名", "why": "一句话理由", "note": "给下一环节的补充信息（可省略）"}}
+   {{"action": "动作名", "why": "一句话理由", "note": "给下一环节的补充信息（可省略）",
+    "forensics": ["你想要的板子取证项，可省略；见下面「可申请的取证」"]}}
 2. action 必须是上面五个之一，一字不差。
 3. 不要选「改代码」仅仅因为它是默认选项 —— 如果信息不足，先「再采数据」；
    如果涉及寄存器/API 用法不确定，先「查文档」。
-4. 【归因必须先取证】你有 Read/Grep/Glob，可以直接读 `sketch/sketch.ino`。
+4. 【归因必须先取证】你有 Read/Grep/Glob，可以直接读 `{entry}`。
    在说「这不是代码问题」之前，**必须先把源码读一遍**。
    - 源码里能找到会产生该现象的写法（野指针写入、越界写、返回值被写死成
      常量、除零、循环没推进）→ 这就是代码问题，选「改代码」。
@@ -82,6 +91,24 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
    窗口大小（{window}）。填满之后 N 一直等于 {window} 是**正常**的，不是停滞。
    只有 N 长期小于 {window} 且不增长，才说明采样循环没在推进。
 6. 已经改了 {fix_round} 轮还没好，说明思路可能不对，考虑换个动作。
+
+## 可申请的取证（forensics 字段）
+
+你的 Read/Grep/Glob 全部指向【源码】，看不到板子本身。但一次失败中间隔着
+一整条链：源码 → 编译 → 二进制 → 写进 flash → bootloader 选分区 → CPU 执行
+→ 外设初始化 → 串口输出。只看源码和串口，中间每一环都是你【假定成立】的。
+
+下面这些能把某一环从「假定」变成「观察」：
+
+{forensics}
+
+规则：
+  · 它们【不在这一轮执行】。你只是提出申请，闭环会在【这一跑结束时】做，
+    结果附进给人的报告。所以申请取证不影响你这一轮选什么动作。
+  · 标了 destructive 的会【停掉正在运行的应用】（esptool 要芯片进下载模式），
+    之后必须有人按 RESET 才能恢复。所以只在你确实说不清「链条哪一环断了」时申请。
+  · 说不清就申请，别硬猜 —— 今天这套闭环栽过的最大一次，
+    就是在「芯片根本没运行」的情况下连查三轮源码。
 """
 
 
@@ -92,6 +119,17 @@ class Decision:
     note: str = ""
     raw: str = ""
     infra_error: str = ""   # 非空 = 模型根本没answer（鉴权/配额/网络），别当成决策
+
+    # ★ 模型想要的板子取证。
+    #
+    # 这不是给它一批可以随便调的工具 —— 那些取证要 esptool 进下载模式，
+    # 也就是【停掉正在运行的应用】。实测一次 8KB 读取就能把应用干掉，
+    # 而且复位救不回来。让模型在第 1 轮自由调用，后面两轮读到的
+    # 就全是空串口，然后它开始「修」一个不存在的问题。
+    #
+    # 所以是【提议】：模型说它需要什么证据，图在【终止路径】上执行 ——
+    # 那时这一轮本来就要结束了，破坏运行状态不再有代价。
+    forensics: list = field(default_factory=list)
 
 
 # 诊断节点的能力清单 —— 只读，不含任何会改变世界的工具。
@@ -129,7 +167,10 @@ def _parse(text: str) -> Decision:
             d = json.loads(m.group(0))
             act = str(d.get("action", "")).strip()
             if act in ACTIONS:
-                return Decision(act, str(d.get("why", "")), str(d.get("note", "")), text)
+                fx = d.get("forensics") or []
+                fx = [x for x in fx if isinstance(x, str)] if isinstance(fx, list) else []
+                return Decision(act, str(d.get("why", "")), str(d.get("note", "")),
+                                text, forensics=fx)
         except json.JSONDecodeError:
             pass
     # 兜底：文本里提到哪个动作就用哪个
@@ -167,7 +208,14 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
         details=json.dumps(details, ensure_ascii=False)[:600],
         history_block=hist, fix_hint=(fix_hint or "（无）")[:2500],
         window=judge.WINDOW_TARGET,
-        actions=actions_txt)
+        actions=actions_txt,
+        # 入口文件名从档案取。写死 "sketch/sketch.ino" 是占位固件的名字，
+        # 换了被测工程之后会把模型直接引到不存在的文件上 ——
+        # 2026-09-20 实测它就是被这么引去查一个根本不存在的 waitForHost()。
+        entry=_entry_name(),
+        forensics="\n".join(
+            f"  · {k}（{v['代价']}）：{v['回答']}"
+            for k, v in _forensics.CATALOG.items()))
 
     texts: list[str] = []
     result_msg: ResultMessage | None = None
