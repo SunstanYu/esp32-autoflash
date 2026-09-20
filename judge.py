@@ -18,18 +18,25 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 
-# ---- 来自 test_spec.md 的契约常量（改这里要同步改 test_spec.md）----
-EXPECT_KEYWORDS = ("BOOT_OK", "STATS")  # 期望关键字（test_spec「当前测试目标」）
+# ---- 判据来自被测工程档案（target.py），不再写死在判定逻辑里 ----
+#
+# ★ B8：原来这一段是为自带的占位固件量身定的常量。那意味着这个闭环
+# 只能测它自己的 sketch —— 而「对别的项目管不管用」恰恰是这套工具
+# 价值的分界线。现在拆成：
+#   判定逻辑（顺序、短路、归因边界）→ 代码，所有工程共用
+#   判据（关键字、数值区间、输出格式）→ 数据，每个工程一份
+import target as _target
+_T = _target.current()
+
+EXPECT_KEYWORDS = _T.expect_keywords
 
 # 数值判定：从 "STATS n=8 avg=29.40 min=29.40 max=29.40" 解析
-STATS_RE = re.compile(
-    r"STATS\s+n=(?P<n>\d+)\s+avg=(?P<avg>[-\d.naN]+)\s+"
-    r"min=(?P<min>[-\d.naN]+)\s+max=(?P<max>[-\d.naN]+)")
-AVG_RANGE = (0.0, 85.0)                 # 芯片温度合理区间
-WINDOW_TARGET = 8                       # 滑动窗口应填满到 8
+STATS_RE = _T.stats_re
+AVG_RANGE = _T.numeric_checks.get("avg_range", (0.0, 85.0))
+WINDOW_TARGET = _T.numeric_checks.get("window_target", 8)
 MAX_FLASH_RETRY = 2                     # 连接类烧录失败最多重试几次（见 judge_flash）
 MAX_DECISIONS = 8                       # 诊断决策总次数上限（见 check_decision_budget）
-SPREAD_MAX = 15.0                       # 窗口内 max-min 上限（见 judge_serial 注释）
+SPREAD_MAX = _T.numeric_checks.get("spread_max", 15.0)   # 窗口内极差上限（见 judge_serial）
 CRASH_MARKERS = ("Guru Meditation", "panic", "abort()", "Backtrace")
 RESET_RE = re.compile(r"rst:0x[0-9a-fA-F]+")
 MAX_FIX_ROUNDS = 3                      # 连续 N 轮不过 → 必须问人

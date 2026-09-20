@@ -27,7 +27,7 @@ def _server_params() -> StdioServerParameters:
     """与旧 agent.py 的 _embedded_mcp_server_config() 完全一致的启动参数。"""
     args = ["-m", "embedded_mcp", "serve",
             "--project", config.SKETCH_DIR,
-            "--allow-root", config.PROJECT_ROOT,
+            "--allow-root", config.ALLOW_ROOT,
             "--budget", str(config.FLASH_BUDGET)]
     if config.EMBEDDED_MCP_BOARD:
         args += ["--board", config.EMBEDDED_MCP_BOARD]

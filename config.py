@@ -40,4 +40,13 @@ AGENT_MODEL = "sonnet"  # model alias; claude_agent_sdk resolves it via the CLI
 
 # --- Paths ---
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-SKETCH_DIR = os.path.join(PROJECT_ROOT, "sketch")
+
+# ★ B8：被测工程不再写死。判据与路径都来自 target.py 的档案，
+# 用 ESP32_AUTOFLASH_TARGET 切换（默认 selftest = 自带的占位固件）。
+# 这是「这套工具对别的项目管不管用」这个问题的前提条件。
+import target as _target
+_T = _target.current()
+SKETCH_DIR = _T.sketch_dir
+EMBEDDED_MCP_BOARD = os.environ.get("EMBEDDED_MCP_BOARD", _T.board)
+# 授予 embedded-mcp 的目录边界。默认只给本仓库；换 target 时由档案显式放开。
+ALLOW_ROOT = _T.allow_root or PROJECT_ROOT

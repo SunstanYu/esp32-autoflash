@@ -1,0 +1,120 @@
+"""被测工程档案 —— 把「这个闭环在测什么」从代码里抽出来。
+
+【为什么需要这一层】
+judge.py 里散着一堆只对占位固件成立的常量：`EXPECT_KEYWORDS=("BOOT_OK","STATS")`、
+`AVG_RANGE=(0,85)`、`WINDOW_TARGET=8`、`SPREAD_MAX=15`。
+它们混在判定逻辑里，意味着这个闭环**只能测自带的那个 sketch**。
+
+而 B8 要问的正是：**这套工具对别的项目管不管用？**
+一个只在自己的玩具固件上有效的调试工具，价值要打很大折扣。
+
+所以把「判据」和「判定逻辑」分开：
+  · 判定逻辑（顺序、短路、归因边界）—— 代码，所有项目共用
+  · 判据（期望关键字、数值区间、输出格式）—— 数据，每个工程一份
+
+切换方式：
+    ESP32_AUTOFLASH_TARGET=starved-logger .venv/bin/python run.py
+"""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class Target:
+    """一个被测工程的全部「项目特有」信息。"""
+    id: str
+    display_name: str
+    sketch_dir: str                       # arduino-cli 能编的目录
+    board: str
+    expect_keywords: tuple[str, ...]      # 串口里必须出现的关键字
+    stats_re: re.Pattern | None = None    # 数值判定用；None = 跳过数值检查
+    numeric_checks: dict = field(default_factory=dict)
+    boot_window_s: float = 3.0
+    allow_root: str = ""                  # 授予 embedded-mcp 的目录边界；空 = 用 PROJECT_ROOT
+    notes: str = ""
+
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+
+# ── ① 自带的占位固件（原本硬编码在 judge.py 里的那套） ──────────
+SELFTEST = Target(
+    id="selftest",
+    display_name="autoflash 自带的滑动窗口统计固件",
+    sketch_dir=os.path.join(_HERE, "sketch"),
+    board="adafruit_feather_esp32s3_nopsram",
+    expect_keywords=("BOOT_OK", "STATS"),
+    stats_re=re.compile(
+        r"STATS\s+n=(?P<n>\d+)\s+avg=(?P<avg>[-\d.naN]+)\s+"
+        r"min=(?P<min>[-\d.naN]+)\s+max=(?P<max>[-\d.naN]+)"),
+    numeric_checks={"avg_range": (0.0, 85.0), "window_target": 8, "spread_max": 15.0},
+    notes="片上温度传感器 + 滑动窗口，不接外设。bug 注入语料就是针对它的。",
+)
+
+# ── ② B8：农业传感器节点 ──────────────────────────────────────
+#
+# 和占位固件的差别正好说明「为什么判据必须外置」：
+#   · 输出格式完全不同（键值对 CSV，不是 STATS n=.. avg=..）
+#   · 没有滑动窗口，所以 window_target / spread_max 无意义
+#   · 温度来自 DHT11 而不是片上传感器，区间不同
+#   · 它是 PlatformIO 工程（src/*.cpp），arduino-cli 编不了，
+#     需要先同步成 .ino 布局 —— 见 sync_pio_project()
+STARVED_LOGGER = Target(
+    id="starved-logger",
+    display_name="低功耗农业环境监测节点（Starved Power Data Logger）",
+    sketch_dir=os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build"),
+    # ⚠️ allow_root 是【显式授予】的目录边界，不是配置项。
+    # 第一次切过来时 embedded-mcp 直接拒绝了：
+    #   「/tmp/spdl_build 不在允许的项目根目录内。允许的是 …/esp32-autoflash」
+    # 这说明那道护栏是真的在挡。放开必须是一个有意识的动作，
+    # 而且范围要尽量窄 —— 给构建目录的父目录，不给 /tmp。
+    allow_root=os.path.dirname(os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build")),
+    board="adafruit_feather_esp32s3_nopsram",
+    expect_keywords=("[MODE]", "[BAT]"),
+    stats_re=re.compile(r"moisture=(?P<moisture>-?\d+).*?battery_mv=(?P<battery>\d+)"),
+    numeric_checks={"battery_mv_range": (3000, 7000)},
+    boot_window_s=3.0,
+    notes="PlatformIO 工程。logger 模式会进 deep sleep，串口是间歇的；"
+          "display 模式常驻但不采样。判定窗口要比占位固件宽。",
+)
+
+TARGETS = {t.id: t for t in (SELFTEST, STARVED_LOGGER)}
+
+
+def current() -> Target:
+    tid = os.environ.get("ESP32_AUTOFLASH_TARGET", "selftest")
+    if tid not in TARGETS:
+        raise SystemExit(f"未知 target {tid!r}，可选：{list(TARGETS)}")
+    return TARGETS[tid]
+
+
+def sync_pio_project(src_root: str, dest: str) -> str:
+    """把 PlatformIO 布局同步成 arduino-cli 能编的 .ino 布局。
+
+    PlatformIO 用 `src/main.cpp`，arduino-cli 要 `<dir>/<dir>.ino`。
+    这不是 hack —— 两边都是同一套 Arduino API，只是入口文件的命名约定不同。
+    """
+    import shutil
+    os.makedirs(dest, exist_ok=True)
+    name = os.path.basename(dest.rstrip("/"))
+    src = os.path.join(src_root, "src")
+    shutil.copy(os.path.join(src, "main.cpp"), os.path.join(dest, f"{name}.ino"))
+    for f in os.listdir(src):
+        if f != "main.cpp" and f.endswith((".cpp", ".h", ".hpp")):
+            shutil.copy(os.path.join(src, f), dest)
+    part = os.path.join(src_root, "partitions.csv")
+    if os.path.exists(part):
+        shutil.copy(part, dest)
+    return dest
+
+
+if __name__ == "__main__":
+    t = current()
+    print(f"当前 target: {t.id} —— {t.display_name}")
+    print(f"  sketch_dir : {t.sketch_dir}")
+    print(f"  board      : {t.board}")
+    print(f"  期望关键字 : {t.expect_keywords}")
+    print(f"  数值判据   : {t.numeric_checks or '（无）'}")
+    print(f"  备注       : {t.notes}")
