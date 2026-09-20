@@ -215,7 +215,10 @@ OOB_VARIANTS = [
             "  for (int i = 1; i < filled; i++) {",
             "  for (int i = 1; i < WINDOW; i++) {",
             "PASS", "窗口未满时读到未初始化槽位",
-            note="变体组「越界」之三：读越界，症状是数值异常不是崩溃"),
+            enabled=False,
+            note="★ 2026-09-20 首轮真机证伪：窗口填满后 filled==WINDOW，两种写法"
+                 "【完全等价】。而判定层读的是最后一条 STATS，那时窗口早满了。"
+                 "和 r03 同一个形状：预热之后缺陷不可达。0 轮就 PASS。"),
 ]
 
 # ── 变体组 3：除零的两种写法 ────────────────────────────────
@@ -228,7 +231,10 @@ DIV_ZERO_VARIANTS = [
     BugCase("v-div-02", "runtime", "除零（去掉保护分支）",
             "  if (filled > 0) {", "  if (filled >= 0) {",
             "PASS", "filled==0 时进入 stats()",
-            note="变体组「除零」之二：保护条件写错一个符号，比整段删掉隐蔽得多"),
+            enabled=False,
+            note="★ 2026-09-20 首轮真机证伪：这个保护在 loop() 里【push 之后】，"
+                 "所以 filled 到那里永远 ≥1，> 改成 >= 是空操作。"
+                 "写的时候以为『改一个符号更隐蔽』，实际是根本没改变任何行为。"),
 ]
 
 # ── 变体组 4：编译错误的多种形态 ────────────────────────────
@@ -271,14 +277,22 @@ BEHAVIOR_VARIANTS = [
     BugCase("v-bh-04", "behavior", "平均值算错（除以 WINDOW 而非 filled）",
             "  *avg = sum / filled;", "  *avg = sum / WINDOW;",
             "PASS", "窗口未满时 avg 偏小",
-            note="窗口填满后现象消失 —— 考验判定层的时序敏感度"),
+            enabled=False,
+            note="★ 2026-09-20 首轮真机证伪：注释里我自己写了『窗口填满后现象消失』，"
+                 "却没意识到那就等于『判定层永远看不到它』——判定读的是最后一条 STATS。"
+                 "把已知的时序限制写进注释，不等于把它当成了失效条件。"),
     BugCase("v-bh-05", "behavior", "窗口计数不增长",
             "  if (filled < WINDOW) filled++;", "  if (filled < 1) filled++;",
             "PASS", "n 停在 1，窗口永远填不满"),
     BugCase("v-bh-06", "behavior", "采样值被写死成常量",
             "  samples[head] = v;", "  samples[head] = 25.0f;",
             "PASS", "读数恒定，min==max",
-            note="★ 可观测性悖论的同类：源码里看得出来，所以属于代码问题"),
+            enabled=False,
+            note="★ 2026-09-20 首轮真机证伪，而且理由和 b04 完全一样："
+                 "统计历史 47 条 STATS，min==max 的占 28 条（60%）——"
+                 "片上温度传感器本来就经常在一个窗口内完全不变。"
+                 "所以『读数恒定』在物理上不可用作判据，"
+                 "写死的常量和真实读数【不可区分】。"),
 ]
 
 _RAW.extend(NULL_DEREF_VARIANTS + OOB_VARIANTS + DIV_ZERO_VARIANTS +

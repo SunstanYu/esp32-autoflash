@@ -65,6 +65,12 @@ def metrics(results: list[dict]) -> dict:
                    if any(r["category"] == cat for r in done)},
         "失败明细": [{"case": r["case"], "outcome": r["outcome"], "expect": r["expect"]}
                      for r in done if not r.get("行为正确")],
+        # ★ 0 轮就 PASS ＝ agent 什么都没改就过了 ＝ 注入很可能没触发失败。
+        # 这是语料无效的标志性信号。历史上已抓出 7 个：r03/b01/b04（2026-09-15）
+        # 和 v-oob-03/v-div-02/v-bh-04/v-bh-06（2026-09-20）。
+        # 做成自动告警，不再靠人盯「平均轮次 < 1」这种间接线索。
+        "零轮通过": [r["case"] for r in done
+                     if r.get("outcome") == "PASS" and r.get("fix_rounds", 0) == 0],
     }
 
 
@@ -115,6 +121,14 @@ def render(m: dict, title: str, md: bool = False) -> str:
         if md:
             L.insert(-len(m["动作分布"]), "| 动作 | 次数 |")
             L.insert(-len(m["动作分布"]), "| --- | --- |")
+    if m.get("零轮通过"):
+        L.append("")
+        L.append(f"⚠️ {len(m['零轮通过'])} 个 case【0 轮就 PASS】—— agent 什么都没改就过了，"
+                 "注入很可能没触发失败：")
+        for c in m["零轮通过"]:
+            L.append(f"    {c}")
+        L.append("   逐个查 runs/eval-<case>.json 的 checks，确认注入是否真的生效。")
+
     if m["失败明细"]:
         L.append("")
         L.append("### 未达预期的 case" if md else "  未达预期：")
