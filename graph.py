@@ -336,7 +336,10 @@ async def n_fix(s: S) -> dict:
         hint += f"\n\n【文档检索结果，供参考】\n{s['doc_answer']}"
     if s.get("action_note"):
         hint += f"\n\n【诊断环节的补充说明】\n{s['action_note']}"
-    out = await fixer.fix(hint, log=_log)
+    # ★ 把工作记忆一并给它。以前 fixer 只有一个 hint 字符串，
+    # 是整个闭环里记忆最少的节点 —— 而它偏偏是唯一会改源码的那个。
+    import memory as _memory
+    out = await fixer.fix(hint, memory_block=_memory.working_memory(s), log=_log)
     _log(f"   改了 {len(out['edits'])} 处")
     ret = {"fix_round": rnd + 1, "rounds": [{"round": rnd, "fix": out}]}
     # ★ 基础设施失败当场停：鉴权过期/配额耗尽/连不上，再跑多少轮都是 0 处改动，

@@ -93,7 +93,7 @@ def run(mcp, *, decisions=None, fix_result=None, max_rounds=3):
     async def fake_decide(**kw):
         act = seq.pop(0) if len(seq) > 1 else seq[0]
         return diagnose.Decision(act, "（测试桩）")
-    async def fake_fix(hint, log=print):
+    async def fake_fix(hint, memory_block="", log=print):
         return fix_result if fix_result is not None else \
             {"edits": [{"file": "sketch.ino", "old": "a", "new": "b"}],
              "说明": "（测试桩）改了一处", "基础设施失败": ""}

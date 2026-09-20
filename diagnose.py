@@ -30,6 +30,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
 
 import config
 import fixer
+import memory as _memory
 import forensics as _forensics
 import target as _target
 
@@ -225,74 +226,6 @@ def _options() -> ClaudeAgentOptions:
     )
 
 
-def _timeline(decisions: list, rounds: list, keep: int = 3) -> str:
-    """把前几轮拼成一条【时间线】喂回给模型。
-
-    ★ 为什么要做这个（2026-09-20）
-    每一轮 diagnose 都是一个【全新的 SDK 会话】，上一轮的推理过程不存在了。
-    模型能记住的，只有我们显式序列化进 prompt 的那些东西。
-
-    而第一版只塞了一行：
-
-        第N轮：选了「改代码」—— <理由>
-
-    没有【实际改了什么】（edits 存在 rounds 里，但从不回流），
-    也没有【改完之后发生了什么】。于是模型可能连着三轮选「改代码」，
-    每轮都不知道上轮动了哪里、为什么没用 —— 它在重复一个自己看不见的失败。
-
-    这比「取证结果没喂回去」更严重：取证是新增能力，而这个是
-    闭环本来就有、却一直没接上的信息。
-
-    所以按轮次把四件事串起来：判定 → 选了什么 → 实际做了什么 → 结果如何。
-    """
-    by_round: dict = {}
-    for r in rounds or []:
-        by_round.setdefault(r.get("round", 0), {}).update(r)
-    for d in decisions or []:
-        by_round.setdefault(d.get("round", 0), {}).update(
-            {"action": d.get("action"), "why": d.get("why"),
-             "forensics": d.get("forensics")})
-
-    if not by_round:
-        return ""
-
-    out = ["之前几轮发生了什么（这是你唯一的记忆 —— 每轮都是新会话）："]
-    for rn in sorted(by_round)[-keep:]:
-        r = by_round[rn]
-        out.append(f"\n  第 {rn} 轮")
-        if r.get("reason"):
-            out.append(f"    判定：{str(r['reason'])[:160]}")
-        if r.get("action"):
-            out.append(f"    选了：{r['action']} —— {str(r.get('why',''))[:120]}")
-        if r.get("forensics"):
-            out.append(f"    申请取证：{r['forensics']}")
-
-        fix = r.get("fix") or {}
-        edits = fix.get("edits") or []
-        if r.get("action") == "改代码" or edits:
-            if not edits:
-                # ★ 0 处改动是重要信号：模型说要改却没动手。
-                # 不说出来的话，下一轮它会以为改过了。
-                out.append("    实际改动：【0 处】—— 上一轮说要改代码，但一个字都没动")
-            else:
-                out.append(f"    实际改动：{len(edits)} 处")
-                for e in edits[:3]:
-                    import os as _os
-                    out.append(f"      · {_os.path.basename(e.get('file',''))}: "
-                               f"{str(e.get('old',''))[:70]}  →  {str(e.get('new',''))[:70]}")
-
-        res = []
-        if r.get("compile"):
-            res.append(f"编译{r['compile']}")
-        if r.get("flash"):
-            res.append(f"烧录{r['flash']}")
-        if r.get("serial_lines") is not None:
-            res.append(f"串口 {r['serial_lines']} 行")
-        if res:
-            out.append(f"    结果：{' / '.join(res)}")
-    return "\n".join(out) + "\n"
-
-
 def _parse(text: str) -> Decision:
     """从模型输出里抠出 JSON。模型偶尔会加解释文字或代码围栏。"""
     m = re.search(r"\{[^{}]*\"action\"[^{}]*\}", text, re.S)
@@ -333,7 +266,7 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
     forensics_seen：之前几轮「查板子」拿到的证据。必须喂回去 ——
     否则模型申请了取证却看不到结果，会一遍遍重复申请同一项。
     """
-    hist = _timeline(history, rounds)
+    hist = _memory.timeline(history, rounds or [])
 
     actions_txt = "\n".join(f"  · {k}：{v}" for k, v in ACTIONS.items())
 

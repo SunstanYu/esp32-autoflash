@@ -223,15 +223,16 @@ PROTECTED_FILES = {"test_spec.md", "config.py", "judge.py", "graph.py",
 
 FIXER_PROMPT = """你是 ESP32 固件调试闭环里的【修复环节】。
 
-你的唯一任务：读 sketch/sketch.ino，根据下面的失败信息修复它，然后停下。
+你的唯一任务：读 {entry}，根据下面的失败信息修复它，然后停下。
 
 严格约束：
-- 只能改 sketch/ 目录下的固件源码。禁止改判定规则、配置、闭环代码。
+- 只能改 {sketch_dir} 下的固件源码。禁止改判定规则、配置、闭环代码。
 - 不要尝试编译、烧录、读串口 —— 那些由闭环的其他环节负责，你也没有这些工具。
 - 改完直接停下，不要输出总结报告，不要说"我已经修好了"之类的话。
 - 如果你判断这【不是代码能修的问题】（比如硬件接线、供电），不要乱改代码，
   直接说明理由并停下。
 
+{memory_block}
 本轮失败信息：
 {fix_hint}
 """
@@ -263,14 +264,32 @@ def _options() -> ClaudeAgentOptions:
     )
 
 
-async def fix(fix_hint: str, log=print) -> dict:
-    """让模型改一次代码。返回这一轮的结构化记录（进 State，供评测用）。"""
+async def fix(fix_hint: str, memory_block: str = "", log=print) -> dict:
+    """让模型改一次代码。返回这一轮的结构化记录（进 State，供评测用）。
+
+    memory_block：前几轮实际发生了什么。
+
+    ★ 2026-09-20 加。在此之前 fixer 只收到一个 fix_hint 字符串 ——
+    【真正动代码的那个节点，记忆最少】。第 3 轮的 fixer 完全不知道
+    第 1、2 轮已经改过东西，于是可能把同一处改回来又改过去，
+    或者重复一个已经被证明无效的修法。
+    """
     edits: list[dict] = []
     texts: list[str] = []
     result_msg: ResultMessage | None = None
     try:
         async with ClaudeSDKClient(options=_options()) as client:
-            await client.query(FIXER_PROMPT.format(fix_hint=fix_hint))
+            import os as _os
+            import target as _tgt
+            _t = _tgt.current()
+            await client.query(FIXER_PROMPT.format(
+                fix_hint=fix_hint,
+                memory_block=(memory_block + "\n") if memory_block else "",
+                # 入口路径从档案取。写死 sketch/sketch.ino 是占位固件的名字，
+                # 换了被测工程之后会把模型引到不存在的文件上。
+                entry=_os.path.join(_t.sketch_dir,
+                                    _os.path.basename(_t.sketch_dir.rstrip("/")) + ".ino"),
+                sketch_dir=_t.sketch_dir))
             async for msg in client.receive_response():
                 if isinstance(msg, ResultMessage):
                     result_msg = msg
