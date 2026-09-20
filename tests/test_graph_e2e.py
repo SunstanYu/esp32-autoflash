@@ -80,6 +80,11 @@ EMPTY_SERIAL = {"行数": 0, "输出": "", "客观统计": {}}
 
 def run(mcp, *, decisions=None, fix_result=None, max_rounds=3):
     """把假出口装上去，真的跑一遍图。返回最终 state。"""
+    # ★ 板级恢复也要打桩。不打的话 n_flash 会真的去 shell 出 esptool 戳板子——
+    # 那就既慢（实测占全套测试 94% 的时间）又不再是「无硬件」了。
+    # 这一层的价值恰恰是「不碰硬件也能验路由」，漏掉这个桩等于自毁前提。
+    import recover_board
+    recover_board.nudge = lambda *a, **k: True
     graph.bind(mcp)
     graph._log = lambda *a, **k: None      # 闭环日志在测试里只是噪声
     judge.MAX_FIX_ROUNDS = max_rounds

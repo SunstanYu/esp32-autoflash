@@ -132,8 +132,20 @@ async def n_read_serial(s: S) -> dict:
     dur = int(s.get("serial_duration") or 10)
     r = await _mcp.read_serial(duration=dur)
     # 把编译产物路径传给判定层 —— backtrace 解析需要 .elf
+    # ★ B1：把端口和 .elf 一并传下去 —— 串口拿不到 backtrace 时，
+    # 判定层会改从 flash 的 coredump 分区取证（见 judge.judge_serial）。
+    build_path = (s.get("compile_result") or {}).get("构建产物")
+    elf = None
+    if build_path:
+        try:
+            import backtrace as _bt
+            elf = _bt.find_elf(build_path)
+        except Exception:
+            pass
+    port = (r.get("端口") or (s.get("flash_result") or {}).get("端口"))
     j = judge.judge_serial(r, s.get("fix_round", 0),
-                           build_path=(s.get("compile_result") or {}).get("构建产物"))
+                           build_path=build_path,
+                           coredump_port=port, coredump_elf=elf)
     _log(f"   行数={r.get('行数')} → {j.reason}")
     # 这一轮走完了，落一条结构化记录（评测数据源）
     record = {

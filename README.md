@@ -154,6 +154,7 @@ tests/
   test_backtrace.py backtrace 解析 13 项
   test_mcp_contract.py 跨仓库契约 13 项
   test_rag.py       检索层 16 项
+  test_coredump.py  崩溃现场取证 16 项
   test_graph_e2e.py 端到端（假硬件+假模型）29 项
 docs/          历史存档
 docs_cache/    RAG 索引缓存（已 gitignore）
@@ -436,6 +437,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
 .venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
 .venv/bin/python tests/test_rag.py        # 检索层 16 项
+.venv/bin/python tests/test_coredump.py   # 崩溃现场取证 16 项
 .venv/bin/python tests/test_graph_e2e.py  # 端到端 29 项（不要板子、不要鉴权）
 .venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
 ```
@@ -477,8 +479,20 @@ R4 把诊断层改成能读源码之后，模型说：
 单元测试全过，是因为夹具用的是**手写的 panic 文本**。夹具格式没错，
 错的是「这块板子会产出这段文本」这个假设，**而这个假设不在任何断言里**。
 
-**要用上得接物理 UART**（panic 走 UART0 引脚才不受 CDC 死活影响）。
-在那之前，这是**纸面能力**，不要当成已交付功能。
+### ✅ 2026-09-20 更新：有解了，而且不用接线
+
+Arduino-ESP32 核心**默认就编译进了 core dump**
+（`esp32s3-libs/3.3.11/sdkconfig` 里 `CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH=y`）。
+
+> **core dump 写的是 flash 分区，不是串口。**
+> panic handler 把寄存器 + 所有任务栈以 ELF 格式写进 flash；
+> 重启之后 CDC 重新枚举，再用 `esp-coredump` 读回来。
+> **串口日志丢了无所谓，现场在 flash 里。**
+
+唯一的前提是分区表里要有 `coredump` 分区。`coredump.py` 已接进
+`judge_serial` 的崩溃分支：**串口拿不到 backtrace 时自动改从 flash 取证**。
+
+所以 backtrace 这条路不是走不通，是**输入来源要从串口换成 flash**。
 
 ---
 

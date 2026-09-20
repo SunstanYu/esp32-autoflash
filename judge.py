@@ -103,7 +103,9 @@ def judge_flash(result: dict) -> Judgment:
 
 
 def judge_serial(result: dict, fix_round: int,
-                 build_path: str | None = None) -> Judgment:
+                 build_path: str | None = None,
+                 coredump_port: str | None = None,
+                 coredump_elf: str | None = None) -> Judgment:
     """串口输出判定 —— test_spec.md 的 PASS 四条件，逐条检查。"""
     if result.get("拒绝原因"):      # 读串口本身失败（端口占用/检测不到板子）
         return Judgment(Verdict.ASK_HUMAN,
@@ -141,6 +143,24 @@ def judge_serial(result: dict, fix_round: int,
                 bt_text = f"\n\n（串口里有 Backtrace 但未能解析：{bt['说明']}）"
         except Exception as e:      # 解析失败不该让判定崩掉
             bt_text = f"\n\n（backtrace 解析异常：{e}）"
+
+        # ★ B1：串口拿不到 backtrace 时，改从 flash 的 coredump 分区取证。
+        #
+        # 硬件在环评测证明：ESP32-S3 原生 USB 上，固件一 panic CDC 就跟着死，
+        # panic 日志【永远到不了主机】——5 个崩溃类 case 真实 backtrace 数为 0。
+        # 但 core dump 写的是 flash 不是串口，重启后还能读回来。
+        # 所以串口没有不代表现场没有。
+        if not bt_text.strip() and coredump_port and coredump_elf:
+            try:
+                import coredump as _cd
+                cd = _cd.read(coredump_port, coredump_elf)
+                if cd.get("有现场"):
+                    bt_text = "\n\n【从 flash 读出的崩溃现场】\n" + cd["摘要"]
+                    checks["coredump"] = "已读出"
+                else:
+                    checks["coredump"] = cd["说明"]
+            except Exception as e:
+                checks["coredump"] = f"读取异常：{e}"
         return Judgment(Verdict.AUTO_FIX,
                         f"检测到崩溃关键字 {hits}（test_spec: 可自动修复，分析 backtrace）",
                         {**checks, "命中": hits, "backtrace已解析": bool(bt_text.strip())},

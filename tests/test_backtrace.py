@@ -36,7 +36,11 @@ check("能找到 .elf", elf is not None and (elf or "").endswith(".elf"), True)
 print("③ 解析（用真实工具链 + 真实 elf，地址是构造的）")
 r = backtrace.resolve(CRASH)
 check("标记有 backtrace", r["有backtrace"], True)
-check("解析出 3 帧", len(r["帧"]), 3)
+# ⚠️ 不能断言「恰好 3 帧」。addr2line 的 -i 会展开内联函数，一个地址可能
+# 产出多行；而且 find_elf() 取的是 arduino 缓存里【最新的】 .elf——编译任何
+# 别的项目都会换掉它。曾经因为编译了另一个工程，这条断言从 3 变成 7 而挂掉。
+# 正确的判据是「每个地址至少产出一帧」，这个性质和用哪个 elf 无关。
+check("每个地址至少解析出一帧", len(r["帧"]) >= len(addrs), True)
 check("产出给模型看的文本", "Backtrace（已解析为源码位置）" in r["文本"], True)
 
 print("④ 没有 backtrace 时的行为")
