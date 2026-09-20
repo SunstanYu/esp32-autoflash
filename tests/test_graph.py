@@ -27,8 +27,8 @@ def check(name, got, want):
 print("① 图能编译，节点齐全")
 g = graph.build()
 nodes = {n for n in g.get_graph().nodes if not n.startswith("__")}
-check("九个节点", nodes,
-      {"状态", "编译", "烧录", "读串口", "诊断", "查文档", "再采数据", "修复", "结束"})
+check("十个节点（含「等人」）", nodes,
+      {"状态", "编译", "烧录", "读串口", "诊断", "查文档", "再采数据", "修复", "结束", "等人"})
 
 print("② 诊断的五个出口都能正确派发（agent 自主性的落点）")
 for action, node in [("改代码", "修复"), ("再采数据", "再采数据"), ("查文档", "查文档"),
@@ -236,5 +236,39 @@ check("探针只在这一种情况下才打（省调用）",
           if _fx.infra_before_probe(rm, t, n)[1]), 1)
 
 print()
+
+print("⑭ 「等人」节点：人机交互的终止与恢复")
+import asyncio as _aio
+import os as _os
+
+_TODO = {"动作": "按一下 RESET", "为什么": "停在下载模式", "做完之后": "读串口"}
+
+
+def _wait(state):
+    return _aio.get_event_loop().run_until_complete(graph.n_wait_human(state))
+
+
+_os.environ["ESP32_AUTOFLASH_INTERACTIVE"] = "0"
+# ★ 评测批跑必须跳过等待 —— 否则 30 条用例会被第一个卡住的堵死
+_r = _wait({"human_todo": _TODO, "human_retry": 0})
+check("非交互模式不等待", _r, {})
+check("非交互 → 收摊", graph.after_wait_human({"human_todo": _TODO}), "结束")
+
+# 重试次数用完
+_r2 = _wait({"human_todo": _TODO, "human_retry": graph.MAX_HUMAN_RETRY})
+check("请人介入超过上限后不再等", _r2, {})
+
+# 没有可恢复路径（比如「换块板子」）——做完也没法原地续跑
+_r3 = _wait({"human_todo": {"动作": "换块板子", "为什么": "芯片烧了", "做完之后": ""},
+             "human_retry": 0})
+check("无恢复路径 → 直接收摊", _r3, {})
+
+# ★ 恢复入口必须是【读串口】而不是【编译】：
+#   这类待办不改代码也不改 flash 内容，重烧一次纯属浪费还白吃烧录预算
+check("人做完之后回到读串口",
+      graph.after_wait_human({"human_resume": "读串口"}), "读串口")
+check("超时/放弃 → 结束", graph.after_wait_human({}), "结束")
+
+
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

@@ -57,6 +57,23 @@ class Judgment:
     details: dict = field(default_factory=dict)
     fix_hint: str = ""                       # 给修复节点的线索（AUTO_FIX 时）
 
+    # ★ 人工待办（ASK_HUMAN 时）。
+    #
+    # 为什么要结构化而不是一句话：「需要人工介入」对着屏幕的人毫无用处 ——
+    # 他要知道【做什么】【为什么是这个】【做完会发生什么】。
+    # 今天实际卡住的那次，正确的待办是「按一下 RESET 键」，
+    # 而闭环只说了「读串口失败：检测不到开发板」。
+    #
+    # 「之后」这项尤其重要：它决定人做完之后闭环从哪一步接着走。
+    # 固件没问题、烧录没问题、只差一次物理复位时，回到【读串口】就够了，
+    # 重烧一次纯属浪费，还白吃一次烧录预算。
+    human_todo: dict = field(default_factory=dict)
+
+
+def todo(action: str, why: str, resume: str = "读串口") -> dict:
+    """构造一条人工待办。resume 为空表示做完也没法继续，只能收摊。"""
+    return {"动作": action, "为什么": why, "做完之后": resume}
+
 
 def judge_compile(result: dict) -> Judgment:
     """编译结果判定。编译错误属于『可自动修复，不问用户』。"""
@@ -153,8 +170,14 @@ def judge_serial(result: dict, fix_round: int,
                  board_reenumerates: bool = False) -> Judgment:
     """串口输出判定 —— test_spec.md 的 PASS 四条件，逐条检查。"""
     if result.get("拒绝原因"):      # 读串口本身失败（端口占用/检测不到板子）
-        return Judgment(Verdict.ASK_HUMAN,
-                        f"读串口失败：{result['拒绝原因']}", dict(result))
+        r = result["拒绝原因"]
+        # 「检测不到开发板」在本项目里几乎总是同一个原因：
+        # 芯片进了深睡或停在下载模式，USB 外设跟着掉电，软件够不着。
+        hint = ("按一下板子上的 RESET 键；如果按完仍然检测不到，拔插一次 USB 线"
+                if "检测不到" in r or "板子" in r else
+                "看一眼是不是有别的程序占着串口（串口监视器 / 另一个 esptool）")
+        return Judgment(Verdict.ASK_HUMAN, f"读串口失败：{r}", dict(result),
+                        human_todo=todo(hint, r))
 
     out = result.get("输出", "") or ""
     stats = result.get("客观统计", {}) or {}
@@ -170,7 +193,11 @@ def judge_serial(result: dict, fix_round: int,
         if infra:
             checks["②应用是否运行"] = False
             return Judgment(Verdict.ASK_HUMAN, infra,
-                            {**checks, "基础设施失败": infra})
+                            {**checks, "基础设施失败": infra},
+                            human_todo=todo(
+                                "按一下板子上的 RESET 键（别按 BOOT）。"
+                                "如果按完 USB 身份仍是 Espressif，拔插一次 USB 线做真掉电",
+                                infra))
 
         # 提示词里的文件名从档案取 —— 写死 "sketch.ino" 在换了被测工程
         # 之后会把模型直接引到不存在的文件上（2026-09-20 实测踩到）。
@@ -197,11 +224,18 @@ def judge_serial(result: dict, fix_round: int,
         r = (f"ROM 横幅显示启动模式是 {boot.get('启动模式')} —— "
              "芯片停在下载模式，应用从未运行。串口里这点输出来自 ROM，不是固件。")
         checks["①半应用已运行"] = False
-        return Judgment(Verdict.ASK_HUMAN, r, {**checks, "基础设施失败": r})
+        return Judgment(Verdict.ASK_HUMAN, r, {**checks, "基础设施失败": r},
+                        human_todo=todo(
+                            "按一下板子上的 RESET 键（别按 BOOT），让芯片离开下载模式", r))
     blame = _bi.blames_environment(boot)
     if blame:
         checks["①半复位指向"] = boot.get("指向")
-        return Judgment(Verdict.ASK_HUMAN, blame, {**checks, "基础设施失败": blame})
+        act = ("检查供电：电池电压、接插件、分压电阻虚焊；"
+               "WiFi 发射瞬间的电流尖峰最容易把不稳的电源拉垮"
+               if "BROWN_OUT" in (boot.get("复位原因") or "") else
+               "检查供电与外部干扰源")
+        return Judgment(Verdict.ASK_HUMAN, blame, {**checks, "基础设施失败": blame},
+                        human_todo=todo(act, blame))
 
     # 条件②：无崩溃关键字
     hits = list(stats.get("崩溃关键字命中") or

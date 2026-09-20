@@ -23,6 +23,10 @@ import argparse
 import asyncio
 import json
 import os
+
+# 批跑必须跳过「等人」节点 —— 否则 30 条用例会被第一个卡住的堵死。
+os.environ.setdefault("ESP32_AUTOFLASH_INTERACTIVE", "0")
+
 import shutil
 import subprocess
 import sys

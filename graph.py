@@ -21,6 +21,7 @@
 from __future__ import annotations
 
 import operator
+import os
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -48,6 +49,9 @@ class S(TypedDict, total=False):
     fix_round: int               # 已修复轮次
     flash_fail: int              # 连接类烧录【已失败几次】（不是重试次数，见 judge_flash）
     infra_error: str             # 非空 = 跑测试这套东西自己坏了（鉴权/配额/网络）
+    human_todo: dict             # ASK_HUMAN 时给人的结构化待办
+    human_retry: int             # 人工干预后重试了几次（防止无限等下去）
+    human_resume: str            # 人做完之后从哪个节点继续
 
     # --- 决策相关（agent 自主性所在）---
     action: str                  # 诊断节点选的动作
@@ -93,7 +97,8 @@ async def n_compile(s: S) -> dict:
     j = judge.judge_compile(r)
     _log(f"   {j.reason}")
     return {"compile_result": r, "verdict": j.verdict.value,
-            "reason": j.reason, "fix_hint": j.fix_hint}
+            "reason": j.reason, "fix_hint": j.fix_hint,
+            "human_todo": j.human_todo}
 
 
 async def n_flash(s: S) -> dict:
@@ -111,7 +116,8 @@ async def n_flash(s: S) -> dict:
     j = judge.judge_flash(r)
     _log(f"   {j.reason}")
     out: dict = {"flash_result": r, "verdict": j.verdict.value,
-                 "reason": j.reason, "fix_hint": j.fix_hint}
+                 "reason": j.reason, "fix_hint": j.fix_hint,
+                 "human_todo": j.human_todo}
     if r.get("烧录结果") != "成功":
         # ★ 烧录失败时也要落一条记录。原来只有 n_read_serial 写 rounds，
         # 烧录一失败就跳过读串口，这一轮在评测数据里直接【消失】——
@@ -173,7 +179,8 @@ async def n_read_serial(s: S) -> dict:
         "checks": j.details,
     }
     return {"serial_result": r, "verdict": j.verdict.value, "reason": j.reason,
-            "fix_hint": j.fix_hint, "verdict_details": j.details, "rounds": [record]}
+            "fix_hint": j.fix_hint, "verdict_details": j.details, "rounds": [record],
+            "human_todo": j.human_todo}
 
 
 async def n_diagnose(s: S) -> dict:
@@ -232,6 +239,72 @@ async def n_fix(s: S) -> dict:
     return ret
 
 
+# ─────────────────────────────── 等人
+#
+# 【为什么要有这个节点】
+# 原先 ASK_HUMAN 就是结束进程。但今天实测遇到的几次「人工介入」，
+# 本质都是【一个五秒钟的物理动作】——按一下 RESET。
+# 固件没问题、烧录没问题，只差芯片离开下载模式。
+# 直接退出意味着人做完动作还得从头再跑一遍整个闭环，
+# 而重跑会重新编译、重新烧录，白吃一次烧录预算。
+#
+# 【为什么重试入口是「读串口」而不是「编译」】
+# 这类待办不改变任何代码，也不改变 flash 里的内容。
+# 唯一变化的是板子的运行状态，所以回到读串口就够了。
+
+HUMAN_WAIT_TIMEOUT_S = 600          # 10 分钟。无人值守时不能僵在这
+MAX_HUMAN_RETRY = 3
+
+
+def _interactive() -> bool:
+    """评测批跑必须跳过等待 —— 否则 30 条用例会被第一个卡住的堵死。"""
+    import sys as _s
+    if os.environ.get("ESP32_AUTOFLASH_INTERACTIVE") == "0":
+        return False
+    return _s.stdin.isatty()
+
+
+def _ask_human(todo: dict) -> bool:
+    """把待办打出来并等人。回 True 表示「做完了，继续」。"""
+    import select
+    import sys as _s
+
+    _log("\n" + "─" * 58)
+    _log(f"⏸ 需要你做一件事：{todo.get('动作', '(未说明)')}")
+    _log(f"   为什么：{todo.get('为什么', '')}")
+    _log(f"   做完之后：回到【{todo.get('做完之后', '读串口')}】继续，不重新烧录")
+    _log(f"   [回车 = 做完了 / q = 放弃 / {HUMAN_WAIT_TIMEOUT_S // 60} 分钟无输入自动放弃]")
+    _log("─" * 58)
+
+    ready, _, _ = select.select([_s.stdin], [], [], HUMAN_WAIT_TIMEOUT_S)
+    if not ready:
+        _log(f"   （等待超过 {HUMAN_WAIT_TIMEOUT_S // 60} 分钟，自动收摊）")
+        return False
+    return _s.stdin.readline().strip().lower() not in ("q", "quit", "n", "no")
+
+
+async def n_wait_human(s: S) -> dict:
+    todo = s.get("human_todo") or {}
+    tried = s.get("human_retry", 0)
+
+    if not todo.get("做完之后"):
+        return {}                        # 没有可恢复的路径，直接收摊
+    if tried >= MAX_HUMAN_RETRY:
+        _log(f"\n（已经请你介入 {tried} 次仍未通过，不再等了）")
+        return {}
+    if not _interactive():
+        _log(f"\n⏸ 需要人工：{todo.get('动作')}（非交互模式，不等待）")
+        return {}
+
+    if not _ask_human(todo):
+        return {}
+    return {"human_retry": tried + 1, "human_resume": todo["做完之后"]}
+
+
+def after_wait_human(s: S) -> str:
+    return s.get("human_resume") or "结束"
+
+
 async def n_done(s: S) -> dict:
     v = s.get("verdict")
     if v == Verdict.PASS.value:
@@ -243,6 +316,9 @@ async def n_done(s: S) -> dict:
     else:
         msg = f"⏸ 需要人工介入 —— {s.get('reason')}"
         outcome = "ASK_HUMAN"
+        td = s.get("human_todo") or {}
+        if td.get("动作"):
+            msg += f"\n   → 你要做的：{td['动作']}"
     _log(f"\n=== 闭环结束：{msg} ===")
     return {"outcome": outcome, "final_message": msg}
 
@@ -348,24 +424,29 @@ def build():
     g.add_node("查文档", n_lookup_docs)
     g.add_node("再采数据", n_read_serial)    # 复用读串口节点
     g.add_node("修复", n_fix)
+    g.add_node("等人", n_wait_human)
     g.add_node("结束", n_done)
 
     g.add_edge(START, "状态")
     g.add_edge("状态", "编译")
     g.add_conditional_edges("编译", after_compile,
-                            {"烧录": "烧录", "诊断": "诊断", "问人": "结束"})
+                            {"烧录": "烧录", "诊断": "诊断", "问人": "等人"})
     g.add_conditional_edges("烧录", after_flash,
-                            {"读串口": "读串口", "诊断": "诊断", "问人": "结束"})
+                            {"读串口": "读串口", "诊断": "诊断", "问人": "等人"})
     g.add_conditional_edges("读串口", after_serial,
-                            {"结束": "结束", "诊断": "诊断", "问人": "结束"})
+                            {"结束": "结束", "诊断": "诊断", "问人": "等人"})
     # ★ 诊断的五个出口 —— 失败不再只有「改代码」一条路
     g.add_conditional_edges("诊断", after_diagnose,
                             {"修复": "修复", "再采数据": "再采数据",
-                             "查文档": "查文档", "烧录": "烧录", "问人": "结束"})
+                             "查文档": "查文档", "烧录": "烧录", "问人": "等人"})
     g.add_conditional_edges("查文档", after_lookup, {"修复": "修复"})
     g.add_conditional_edges("再采数据", after_serial,
-                            {"结束": "结束", "诊断": "诊断", "问人": "结束"})
+                            {"结束": "结束", "诊断": "诊断", "问人": "等人"})
     g.add_conditional_edges("修复", after_fix,
-                            {"编译": "编译", "问人": "结束"})
+                            {"编译": "编译", "问人": "等人"})
+    # 等人：做完了就回到待办指定的节点（通常是读串口，不重烧），
+    # 放弃 / 超时 / 非交互 / 重试次数用完 → 收摊
+    g.add_conditional_edges("等人", after_wait_human,
+                            {"读串口": "读串口", "编译": "编译", "结束": "结束"})
     g.add_edge("结束", END)
     return g.compile()
