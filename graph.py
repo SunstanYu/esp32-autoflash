@@ -143,9 +143,24 @@ async def n_read_serial(s: S) -> dict:
         except Exception:
             pass
     port = (r.get("端口") or (s.get("flash_result") or {}).get("端口"))
+
+    # ★ 串口空的时候，先回头再查一次 status：烧录后板子有没有换成应用 VID。
+    # 开头那次 status 是烧录【之前】的，回答不了「应用跑起来没有」。
+    board_desc = None
+    if not (r.get("行数") or 0):
+        try:
+            st = await _mcp.status()
+            board_desc = st.get("检测到的板子")
+        except Exception:
+            pass                       # 查不到就退回原来的判法，不因此失败
+
+    import target as _tgt
     j = judge.judge_serial(r, s.get("fix_round", 0),
                            build_path=build_path,
-                           coredump_port=port, coredump_elf=elf)
+                           coredump_port=port, coredump_elf=elf,
+                           board_desc=board_desc,
+                           board_reenumerates=getattr(
+                               _tgt.current(), "reenumerates_after_flash", True))
     _log(f"   行数={r.get('行数')} → {j.reason}")
     # 这一轮走完了，落一条结构化记录（评测数据源）
     record = {

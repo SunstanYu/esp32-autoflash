@@ -14,6 +14,7 @@
 """
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from enum import Enum
@@ -109,10 +110,46 @@ def judge_flash(result: dict) -> Judgment:
                              f"esptool 的错误输出：\n{err}")
 
 
+# ★ 2026-09-20 实测发现（SPDL 四任务上板验证）
+#
+# 当时的现象：烧录报成功，串口连续三轮全空，agent 花三轮查源码，
+# 最后正确地升级给人 —— 但它给的理由是错的（引了一个不存在的函数）。
+#
+# 真实原因：芯片停在 ROM 下载模式，【应用一次都没跑】。
+# 读回板上 ota_0 与本地构建逐字节一致，镜像没问题；
+# 问题是 ESP32-S3 原生 USB 进过一次下载模式后，
+# esptool 的 RTS/DTR 复位序列会被再识别成「进下载模式」，自己出不来。
+#
+# 这和 OAuth 过期那次是同一类错误：【基础设施故障被当成被测对象的缺陷】。
+# 判据其实一直都在 —— 板型档案声明了 reenumerates_after_flash，
+# status 返回的「检测到的板子」里带 VID:PID。只是闭环
+# 只在开头查一次 status，烧录之后再没回头看。
+_ROM_VIDS = ("303A:1001", "303A:0002")     # ESP32-S3 ROM 的 USB-Serial-JTAG / 下载模式
+
+
+def board_never_ran(board_desc: str | None, reenumerates: bool) -> str | None:
+    """烧录后板子是否根本没跑起来。返回原因串，或 None 表示看不出问题。
+
+    只在【档案声明烧录后会换 VID】时才有判别力 —— 如果板子本来就
+    不换 VID（比如外置 USB 转串口芯片），这个信号不存在，返回 None
+    而不是猜。宁可不判，也不要给一个错误的理由。
+    """
+    if not reenumerates or not board_desc:
+        return None
+    if any(v in board_desc.upper() for v in _ROM_VIDS):
+        return (f"板子仍以 ROM 下载模式枚举（{board_desc}）。"
+                "档案声明这块板烧录后应换成应用 VID —— 没换说明应用从未运行，"
+                "串口为空是【芯片没跑】，不是固件里缺 Serial.begin。"
+                "需要物理掉电（拔插 USB）或单按 RESET 让它离开下载模式。")
+    return None
+
+
 def judge_serial(result: dict, fix_round: int,
                  build_path: str | None = None,
                  coredump_port: str | None = None,
-                 coredump_elf: str | None = None) -> Judgment:
+                 coredump_elf: str | None = None,
+                 board_desc: str | None = None,
+                 board_reenumerates: bool = False) -> Judgment:
     """串口输出判定 —— test_spec.md 的 PASS 四条件，逐条检查。"""
     if result.get("拒绝原因"):      # 读串口本身失败（端口占用/检测不到板子）
         return Judgment(Verdict.ASK_HUMAN,
@@ -126,10 +163,22 @@ def judge_serial(result: dict, fix_round: int,
     empty = bool(stats.get("输出为空")) or not out.strip()
     checks["①非空"] = not empty
     if empty:
+        # ★ 先排除「应用压根没跑」，再谈代码问题。
+        # 顺序不能反：让模型去修一个不在源码里的问题，三轮都是白烧。
+        infra = board_never_ran(board_desc, board_reenumerates)
+        if infra:
+            checks["②应用是否运行"] = False
+            return Judgment(Verdict.ASK_HUMAN, infra,
+                            {**checks, "基础设施失败": infra})
+
+        # 提示词里的文件名从档案取 —— 写死 "sketch.ino" 在换了被测工程
+        # 之后会把模型直接引到不存在的文件上（2026-09-20 实测踩到）。
+        entry = _T.entry_name if hasattr(_T, "entry_name") else os.path.basename(
+            _T.sketch_dir.rstrip("/")) + ".ino"
         return Judgment(Verdict.AUTO_FIX,
                         "串口输出为空（test_spec: 可自动修复，查 Serial.begin(115200)）",
                         checks,
-                        fix_hint="烧录成功但串口读不到任何输出。检查 sketch.ino 的 "
+                        fix_hint=f"烧录成功但串口读不到任何输出。检查 {entry} 的 "
                                  "Serial.begin(115200) 是否存在、波特率是否正确、"
                                  "setup() 里是否有会卡住的逻辑。")
 

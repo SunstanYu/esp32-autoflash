@@ -102,4 +102,24 @@ check("烧录失败 → ASK_HUMAN",
 
 print()
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
+# ★ 2026-09-20 实测回归：板子停在下载模式时，串口为空不能判成代码问题
+print("\n空串口 · 先排除「应用没跑」：")
+_rom = "/dev/cu.usbmodem101 | Espressif | USB JTAG_serial debug unit | 303A:1001"
+_app = "/dev/cu.usbmodem101 | Adafruit | Feather ESP32-S3 | 239A:8113"
+check("ROM VID + 档案说会换 → 认定应用没跑",
+    bool(judge.board_never_ran(_rom, True)), True)
+check("已换成应用 VID → 不认定",
+    bool(judge.board_never_ran(_app, True)), False)
+check("档案说本来就不换 VID → 不猜，返回 None",
+    judge.board_never_ran(_rom, False), None)
+_empty = {"输出": "", "客观统计": {"输出为空": True}, "行数": 0}
+check("空串口 + 板子没跑 → ASK_HUMAN 而不是 AUTO_FIX",
+    judge.judge_serial(_empty, 0, board_desc=_rom,
+                       board_reenumerates=True).verdict.value, "ask_human")
+check("空串口 + 板子跑起来了 → 仍走自动修复",
+    judge.judge_serial(_empty, 0, board_desc=_app,
+                       board_reenumerates=True).verdict.value, "auto_fix")
+check("提示词里的文件名来自档案，不写死 sketch.ino",
+    "sketch.ino" in judge.judge_serial(_empty, 0).fix_hint, True)
+
 sys.exit(1 if fails else 0)

@@ -80,7 +80,38 @@ STARVED_LOGGER = Target(
           "display 模式常驻但不采样。判定窗口要比占位固件宽。",
 )
 
-TARGETS = {t.id: t for t in (SELFTEST, STARVED_LOGGER)}
+# ── ③ B8/A8：四任务架构的上板验证 ───────────────────────────
+#
+# 和 ② 是同一份代码，但【判据完全不同】—— 这正是判据外置的意义：
+# 换的不是被测工程，是「这次想验证什么」。
+#
+# logger 模式下四任务根本不启动（深睡眠路径保持单线程），
+# 所以必须进常驻模式；而常驻模式要 GPIO5 拉高 = 一根跳线。
+# 构建目录里用 -DFORCE_DISPLAY_MODE 绕开跳线 —— 只改构建副本，仓库不动。
+#
+# 判据是三条编译期证明不了的事：
+#   · 四个任务真建起来了（21.5KB 栈从堆里分配，同时还要跑 WiFi AP）
+#   · supervisor 在报栈水位（说明它在跑，而且能拿到别人的 handle）
+#   · 没有任务 stalled（说明没死锁 —— 存储锁是新加的）
+STARVED_LOGGER_TASKS = Target(
+    id="starved-tasks",
+    display_name="农业节点 · FreeRTOS 四任务（常驻模式）",
+    sketch_dir=os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build"),
+    allow_root=os.path.dirname(os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build")),
+    board="adafruit_feather_esp32s3_nopsram",
+    expect_keywords=("4 tasks running", "[SUPERV] stack_free"),
+    # 从 supervisor 那行里抠四个栈的剩余字节。栈深是我估的，实测余量才算数。
+    stats_re=re.compile(
+        r"\[SUPERV\] stack_free sensor=(?P<sensor>\d+) storage=(?P<storage>\d+) "
+        r"net=(?P<net>\d+) superv=(?P<superv>\d+)\s+heap=(?P<heap>\d+)"),
+    # 任何一个栈剩不到 512 字节就算危险；堆低于 40KB 说明 WiFi + 四个栈吃不住。
+    numeric_checks={"stack_min": 512, "heap_min": 40000},
+    boot_window_s=12.0,      # 要等到第一次 supervisor 报（启动后 5s）
+    notes="与 starved-logger 同源，判据换成四任务的存活证据。"
+          "串口里出现 'task stalled' 即判失败。",
+)
+
+TARGETS = {t.id: t for t in (SELFTEST, STARVED_LOGGER, STARVED_LOGGER_TASKS)}
 
 
 def current() -> Target:
