@@ -270,5 +270,31 @@ check("人做完之后回到读串口",
 check("超时/放弃 → 结束", graph.after_wait_human({}), "结束")
 
 
+print("⑮ PASS 复审：给模型信息，但不让它改判定")
+import review as _review
+
+_os.environ["ESP32_AUTOFLASH_INTERACTIVE"] = "0"
+_os.environ.pop("ESP32_AUTOFLASH_REVIEW", None)
+# ★ 评测批跑必须关掉：判定要纯代码可复现，30 条用例也不该各多一次模型调用
+check("非交互（评测）默认不复审", _review.enabled(), False)
+_os.environ["ESP32_AUTOFLASH_REVIEW"] = "1"
+check("显式打开则复审", _review.enabled(), True)
+_os.environ["ESP32_AUTOFLASH_REVIEW"] = "0"
+check("显式关闭优先于交互态", _review.enabled(), False)
+_os.environ.pop("ESP32_AUTOFLASH_REVIEW", None)
+
+_r = _review._parse("同意: 否\n问题:\n- stalled 每轮都出现但采样正常\n- 堆在下降\n说明: 告警逻辑可能有问题")
+check("解析出不同意", _r["同意"], False)
+check("解析出两条问题", len(_r["问题"]), 2)
+check("「无」不算问题", _review._parse("同意: 是\n问题:\n- 无\n说明: ok")["问题"], [])
+
+# ★ 复审有异议时，outcome 仍是 PASS —— 评测的修复率必须可复现
+_done = _aio.get_event_loop().run_until_complete(graph.n_done({
+    "verdict": "pass", "reason": "四条判据全部满足",
+    "review": {"同意": False, "问题": ["sensor task stalled 每轮都出现"], "说明": ""}}))
+check("复审有异议不改 outcome", _done["outcome"], "PASS")
+check("但异议要出现在结论里", "复审有异议" in _done["final_message"], True)
+check("异议内容也要显示", "task stalled" in _done["final_message"], True)
+
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

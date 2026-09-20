@@ -27,6 +27,7 @@ from typing import Annotated, TypedDict
 from langgraph.graph import END, START, StateGraph
 
 import judge
+import review as _rv
 from judge import Verdict
 from mcp_tools import EmbeddedMCP
 
@@ -52,7 +53,8 @@ class S(TypedDict, total=False):
     human_todo: dict             # ASK_HUMAN 时给人的结构化待办
     human_retry: int             # 人工干预后重试了几次（防止无限等下去）
     human_resume: str            # 人做完之后从哪个节点继续
-    run_id: str                  # 本次运行标识（基线留档要记来源）
+    run_id: str                  # 本次运行标识
+    review: dict                 # PASS 复审的结果（不影响 outcome）
 
     # --- 决策相关（agent 自主性所在）---
     action: str                  # 诊断节点选的动作
@@ -175,25 +177,29 @@ async def n_read_serial(s: S) -> dict:
     # 它【不改判定】—— 只产出警告。判定必须保持确定可复现，
     # 否则评测那 30 条用例的修复率会变成噪声。
     # 差分的作用是把值得固化成 fail_markers 的东西送到人眼前。
-    import baseline as _bl
-    _t = _tgt.current()
-    diff = _bl.compare(_t.id, _raw, _t)
-    diff_text = _bl.describe(diff)
-
     _log(f"   行数={r.get('行数')} → {j.reason}")
-    if diff_text:
-        _log("   ⚠ 基线差分（仅提示，不影响判定）：")
-        for line in diff_text.splitlines():
-            _log(f"      {line}")
 
-    # ★ 基线【不会】被自动吸收。
+    # ★ PASS 复审：代码判过了，再让模型读一遍全文。
     #
-    # 只有第一次（没有基线）和差分为空时才刷新。差分非空说明
-    # 「输出变了，但四条判据没管」—— 这正是最该被人看到的情况，
-    # 默默写进基线等于把它埋掉，下一轮就比不出来了。
-    # 温水煮青蛙靠的就是每一步都被默默接受。
-    if j.verdict == judge.Verdict.PASS:
-        _log(f"   基线：{_bl.update(_t.id, _raw, _t, {'run_id': s.get('run_id')})}")
+    # 代码判据只能判【你事先想到的东西】。2026-09-20 实测踩到这个代价：
+    # `⚠ sensor task stalled` 刷了一整屏，四条判据一条都没碰到它，
+    # 于是判 PASS、闭环成功结束、模型根本没被叫醒。
+    #
+    # 复审【不改 outcome】—— 判定仍是代码给的，评测的修复率必须可复现。
+    # 模型的意见单独记一份。两者不一致时，那本身就是最值得看的信号：
+    # 说明判据该补了。
+    review_out: dict = {}
+    if j.verdict == judge.Verdict.PASS and _rv.enabled():
+        review_out = await _rv.review(_raw, j.details, log=_log)
+        if review_out:
+            if review_out.get("同意"):
+                _log(f"   复审：无异议 —— {review_out.get('说明','')}")
+            else:
+                _log("   ⚠ 复审有异议（不改判定，但值得你看一眼）：")
+                for it in review_out.get("问题", []):
+                    _log(f"      · {it}")
+                if review_out.get("说明"):
+                    _log(f"      {review_out['说明']}")
     # 这一轮走完了，落一条结构化记录（评测数据源）
     # ★ 原始串口必须留档（2026-09-20 补）
     #
@@ -216,11 +222,11 @@ async def n_read_serial(s: S) -> dict:
         "verdict": j.verdict.value,
         "reason": j.reason,
         "checks": j.details,
-        "baseline_diff": diff or None,
+        "review": review_out or None,
     }
     return {"serial_result": r, "verdict": j.verdict.value, "reason": j.reason,
             "fix_hint": j.fix_hint, "verdict_details": j.details, "rounds": [record],
-            "human_todo": j.human_todo}
+            "human_todo": j.human_todo, "review": review_out}
 
 
 async def n_diagnose(s: S) -> dict:
@@ -350,6 +356,15 @@ async def n_done(s: S) -> dict:
     if v == Verdict.PASS.value:
         msg = f"✅ PASS —— {s.get('reason')}"
         outcome = "PASS"
+        # 复审的异议要跟着结论一起显示。
+        # 它不改 outcome（评测靠 outcome 算修复率，必须可复现），
+        # 但「代码说过了、模型说有问题」这件事本身就是最该被看到的 ——
+        # 它意味着判据漏了东西。
+        rv = s.get("review") or {}
+        if rv and not rv.get("同意"):
+            msg += "\n   ⚠ 模型复审有异议（判定未改，但建议核实）："
+            for it in rv.get("问题", []):
+                msg += f"\n      · {it}"
     elif s.get("infra_error"):
         msg = f"🔌 基础设施失败（非 agent 问题）—— {s.get('reason')}"
         outcome = "INFRA_ERROR"
