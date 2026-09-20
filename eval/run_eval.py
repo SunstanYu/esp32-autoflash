@@ -61,7 +61,10 @@ def inject(case: BugCase) -> None:
 def reset_budget() -> None:
     subprocess.run(
         [sys.executable, "-m", "embedded_mcp", "reset-budget",
-         "--project", str(ROOT / "sketch")],
+         # ★ 不能写死 ROOT/"sketch" —— 那是占位固件。
+         # 换 target 之后重置的会是【另一个工程】的预算，
+         # 而被测工程的预算一次没清，跑到第 5 条用例就烧不动了。
+         "--project", config.SKETCH_DIR],
         env={**os.environ, "PYTHONPATH": config.EMBEDDED_MCP_PATH},
         capture_output=True, check=False)
 
