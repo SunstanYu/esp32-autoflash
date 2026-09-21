@@ -125,7 +125,11 @@ _o = _dg._options()
 # 既然免费，就不该由模型决定要不要查 —— 代码每轮查好塞进 prompt。
 check("board_identity 不再是工具（避免「假装查过」）",
       any("board_identity" in t for t in _o.allowed_tools), False)
-check("改由代码每轮自动查", "239A" in _dg._board_now() or "设备" in _dg._board_now(), True)
+# 原来这条是 `"239A" in _board_now() or "设备" in _board_now()` ——
+# 它会去查【真实 USB】，没插板子的机器上必挂，而挂的原因和被测逻辑无关。
+# 离线层只该验 _board_now 自己的契约：不抛、返回字符串。
+# 「真的查到了这块板」挪到 tests/live_hardware.py。
+check("_board_now 不抛且返回字符串", isinstance(_dg._board_now(), str), True)
 check("仍然没有 Edit", any("Edit" in t for t in _o.allowed_tools), False)
 check("仍然没有 Bash", any("Bash" in t for t in _o.allowed_tools), False)
 # ★ 破坏性取证【不能】做成工具：它停掉运行中的应用，而闭环必须随后重烧恢复，
@@ -134,7 +138,9 @@ for bad in ("verify_image", "otadata", "partition_table"):
     check(f"{bad} 不在工具里（必须走「查板子」动作）",
           any(bad in t for t in _o.allowed_tools), False)
 
-sys.exit(1 if fails else 0)
 
 
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
+
+# 这行原来在汇总 print 【之前】——汇总永远不会被打印出来。
+sys.exit(1 if fails else 0)

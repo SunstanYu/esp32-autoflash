@@ -108,11 +108,13 @@ check("没给 Write", "Write" in _dg.DIAGNOSE_TOOLS, False)
 check("没给 Bash", "Bash" in _dg.DIAGNOSE_TOOLS, False)
 check("没给 MCP 硬件工具",
       any("mcp" in t.lower() for t in _dg.DIAGNOSE_TOOLS), False)
-check("prompt 要求先读源码再下硬件结论",
-      "必须先把源码读一遍" in _dg.PROMPT, True)
-check("prompt 交代了 n 的语义（防止从正常值里读出故障）",
-      "滑动窗口已填充数" in _dg.PROMPT, True)
-
+# 原来这里有两条断言，检查 PROMPT 字符串里有没有某句中文：
+#     "必须先把源码读一遍" in PROMPT / "滑动窗口已填充数" in PROMPT
+# 改写成同义句就红，而把这两句留着、删掉周围逻辑却还是绿 ——
+# 它们验的是【措辞】不是【行为】。
+# 替代品在 tests/test_nodes.py 的 D5/D6/D7：断言传进 decide 的参数
+#（details / rounds / history / forensics_seen / max_rounds）是对的，
+# 那才是 prompt 真正要保证的事。
 print("⑨ 基础设施失败要跟「agent 没修好」分开（第四轮撞出来的）")
 import fixer as _fx
 check("认得出 OAuth 过期",
@@ -330,9 +332,11 @@ _msg = _aio.get_event_loop().run_until_complete(graph.n_done({
 check("取证结论进报告", "板上跑的就是本地这份构建" in _msg["final_message"], True)
 check("待办也还在", "按一下 RESET" in _msg["final_message"], True)
 
-# 诊断节点的提示词里，入口文件名必须来自档案而不是写死 sketch.ino
-check("入口文件名来自档案（不写死）",
-      _dg._entry_name().endswith(".ino"), True)
+# 「入口文件名来自档案」这条原来写的是 `_entry_name().endswith(".ino")` ——
+# 实现是 basename + ".ino"，返回值【永远】以 .ino 结尾，
+# 哪怕有人改回硬编码 return "sketch.ino" 也照样通过。纯重言式，删。
+# 真正验得了这件事的在 tests/test_target_switch.py：
+# 两个档案下 _entry_name() 必须【不相等】，且各自等于 basename(sketch_dir)+".ino"。
 
 print("⑰ 「查板子」：模型可反复调用的硬件观察")
 check("六个动作", len(_dg.ACTIONS), 6)

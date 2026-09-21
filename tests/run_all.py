@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""跑全套测试。
+
+    .venv/bin/python tests/run_all.py            # 默认层：无硬件、无网络、无模型
+    .venv/bin/python tests/run_all.py --live     # 只跑 live_*（要板子/鉴权）
+    .venv/bin/python tests/run_all.py --all      # 两层都跑
+
+【为什么要有这个文件】
+在它之前，「跑全量」靠每次临时手写一个 shell 循环。2026-09-20 其中一次写成了
+
+    for t in tests/*.py; do
+      out=$(python "$t"); [ $? -eq 0 ] || fail=1      # ← fail=1 在【子 shell】里
+    done
+    [ $fail -eq 0 ] && echo 全绿
+
+`$( )` 开子 shell，里面的赋值传不出来 —— **明明有失败却打印了「全绿」**。
+一个会说谎的测试脚手架比没有更危险。
+
+还有一个同类坑：数断言条数时用 `grep -c "[✅❌]"`。grep 按【字节】匹配，
+多字节 UTF-8 会重复计数，当时报 138 条而实际是 170 条。所以这里用 Python 正则。
+
+【隔离】
+每个测试起独立子进程 —— 现有脚本会改模块全局（judge 的预算常量、
+monkeypatch），同进程连跑会互相污染。
+环境变量在这里【显式设死】，不从终端继承：test_graph.py 曾经在文件中途
+才设 INTERACTIVE=0，之前的用例继承的是终端环境，
+这正是「在终端手跑会卡 10 分钟」的根。
+"""
+from __future__ import annotations
+
+import os
+import pathlib
+import re
+import subprocess
+import sys
+import time
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent
+PY = sys.executable
+
+MARK = re.compile(r"[✅❌]")
+
+# 显式设死，不继承终端 —— 见文件头
+HERMETIC = {
+    "ESP32_AUTOFLASH_INTERACTIVE": "0",   # 不等人，不会卡在 select.select
+    "ESP32_AUTOFLASH_REVIEW": "0",        # 不起真模型会话
+    "ESP32_AUTOFLASH_TARGET": "selftest",
+}
+
+
+def run_one(path: pathlib.Path, env: dict) -> tuple[bool, int, float, str]:
+    t0 = time.time()
+    r = subprocess.run([PY, str(path)], cwd=ROOT, env=env,
+                       capture_output=True, text=True)
+    out = r.stdout + r.stderr
+    return r.returncode == 0, len(MARK.findall(out)), time.time() - t0, out
+
+
+def main() -> int:
+    args = sys.argv[1:]
+    want_live = "--live" in args or "--all" in args
+    want_unit = "--live" not in args or "--all" in args
+
+    env = {**os.environ, **HERMETIC}
+    if want_live:
+        env["ESP32_AUTOFLASH_LIVE"] = "1"
+
+    todo: list = []
+    if want_unit:
+        todo += sorted(HERE.glob("test_*.py"))
+    if want_live:
+        todo += sorted(HERE.glob("live_*.py"))
+    if not todo:
+        print("没有要跑的测试")
+        return 1
+
+    bad: list = []
+    total = 0
+    t0 = time.time()
+    for p in todo:
+        ok, n, dt, out = run_one(p, env)
+        total += n
+        flag = "✅" if ok else "❌"
+        print(f"{flag} {p.name:26s} {n:4d} 条  {dt:5.1f}s")
+        if not ok:
+            bad.append(p.name)
+            for line in out.splitlines():
+                if "❌" in line or "Error" in line or "Traceback" in line:
+                    print(f"       {line}")
+
+    print(f"\n{len(todo)} 个文件 · {total} 条断言 · {time.time()-t0:.1f}s")
+    if bad:
+        print(f"❌ 失败：{', '.join(bad)}")
+        return 1                       # ← 退出码，不是打印「全绿」就完事
+    print("✅ 全绿")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

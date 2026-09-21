@@ -480,14 +480,29 @@ R4 把诊断层改成能读源码之后，模型说：
 ## 测试
 
 ```bash
-.venv/bin/python tests/test_judge.py      # 判定逻辑 20 项
-.venv/bin/python tests/test_graph.py      # 状态机结构 79 项
-.venv/bin/python tests/test_backtrace.py  # backtrace 解析 13 项
-.venv/bin/python tests/test_mcp_contract.py  # 跨仓库契约 13 项
-.venv/bin/python tests/test_rag.py        # 检索层 16 项
-.venv/bin/python tests/test_coredump.py   # 崩溃现场取证 16 项
-.venv/bin/python tests/test_graph_e2e.py  # 端到端 29 项（不要板子、不要鉴权）
-.venv/bin/python tests/test_mcp_contract.py --live  # 再问 server 要一次真 schema（不碰硬件）
+# 全套（无硬件、无网络、无模型，秒级）
+.venv/bin/python tests/run_all.py
+
+# 需要板子 / 鉴权的那一层，单独跑
+.venv/bin/python tests/run_all.py --live
+
+# 单个文件
+.venv/bin/python tests/test_backtrace.py      # 14 条
+.venv/bin/python tests/test_bootinfo.py       # 14 条
+.venv/bin/python tests/test_coredump.py       # 14 条
+.venv/bin/python tests/test_deglue.py         # 5 条
+.venv/bin/python tests/test_graph.py          # 112 条
+.venv/bin/python tests/test_graph_e2e.py      # 30 条
+.venv/bin/python tests/test_graph_paths.py    # 41 条
+.venv/bin/python tests/test_judge.py          # 27 条
+.venv/bin/python tests/test_mcp_contract.py   # 21 条
+.venv/bin/python tests/test_memory.py         # 28 条
+.venv/bin/python tests/test_nodes.py          # 117 条
+.venv/bin/python tests/test_rag.py            # 17 条
+.venv/bin/python tests/test_state_contract.py # 9 条
+.venv/bin/python tests/test_target.py         # 16 条
+.venv/bin/python tests/test_target_criteria.py# 8 条
+.venv/bin/python tests/test_target_switch.py  # 20 条
 ```
 
 共 **170 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
