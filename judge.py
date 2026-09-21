@@ -41,6 +41,8 @@ MAX_DECISIONS = 8                       # 诊断决策总次数上限（见 chec
 SPREAD_MAX = _T.numeric_checks.get("spread_max", 15.0)   # 窗口内极差上限（见 judge_serial）
 CRASH_MARKERS = ("Guru Meditation", "panic", "abort()", "Backtrace")
 RESET_RE = re.compile(r"rst:0x[0-9a-fA-F]+")
+SLEEPS_BY_DESIGN = getattr(_T, 'sleeps_by_design', False)
+RESET_LOOP_MIN = 2                      # 一个采集窗口内几次复位算「环」
 MAX_FIX_ROUNDS = 3                      # 连续 N 轮不过 → 必须问人
 
 
@@ -278,16 +280,57 @@ def judge_serial(result: dict, fix_round: int,
                         fix_hint=f"固件崩溃了，串口里命中 {hits}。"
                                  f"{bt_text}\n\n串口输出：\n{out[-2500:]}")
 
-    # 条件②补充：异常复位环（同窗口反复 rst + 重复启动日志）
-    n_rst = int(stats.get("复位标记出现次数") or len(RESET_RE.findall(out)))
-    n_boot = out.count("BOOT_OK")
-    reset_loop = n_rst >= 2 and n_boot >= 2
+    # 条件②补充：异常复位环
+    #
+    # ★ 2026-09-20 修掉三个 bug。原判据是：
+    #       n_rst  = int(stats.get("复位标记出现次数") or len(RESET_RE.findall(out)))
+    #       n_boot = out.count("BOOT_OK")
+    #       reset_loop = n_rst >= 2 and n_boot >= 2
+    #
+    # ① 【BOOT_OK 字面量写死】。starved-tasks 的期望关键字是 "4 tasks running"，
+    #    它的输出里永远没有 BOOT_OK → n_boot 恒 0 → 这条判据对该档案
+    #    【完全失效】。判定层不该认识任何一个具体档案的词汇。
+    #    这是「写死占位固件」的第七例，而写死路径扫描（TS1）抓不到它。
+    #
+    # ② 【两个口径不可比】。n_rst 取自服务端在截断【前】算的全量统计，
+    #    n_boot 数的却是 tail(4000) 截断【后】的正文。输出一多，该报的不报。
+    #
+    # ③ 【or 把合法的 0 当假值】。权威来源说「这个窗口 0 次复位」时，
+    #    `or` 会掉进正文回退分支去重数一遍。实测：stats 给 0、正文里有
+    #    三个 rst，结果数出 3。「键不存在」才该回退，「键存在且为 0」是答案。
+    #
+    # 新判据的证据来自 ROM 横幅本身（所有 ESP32 通用），不来自任何工程：
+    #   计数 → 全量统计（板型没配 reset_marker 时明确降级为正文口径并标注）
+    #   归因 → bootinfo 逐次解码；host（esptool 拨 DTR）和 normal（上电/深睡）不算
+    if "复位标记出现次数" in stats:
+        n_rst, rst_src = int(stats["复位标记出现次数"]), "全量统计"
+    else:
+        n_rst, rst_src = len(RESET_RE.findall(out)), "正文（已截断，可能少数）"
+
+    # 哪些复位不算「环」：
+    #   host          —— esptool 拨 DTR 造成的，烧录后必然出现
+    #   DEEPSLEEP     —— 仅当档案声明了「按设计会深睡」时
+    #
+    # ★ 不能笼统排除整个 normal 类。上电复位（POWERON）重复出现
+    # 说明板子在反复掉电，那是故障；而常驻固件出现深睡更是故障本身
+    # （A5 那个 bug 就是悬空 ADC 让节点误判没电进了深睡）。
+    _IGNORE = {"host"}
+    seen = _bi.all_resets(out)
+    live = [c for c in seen
+            if c.get("指向") not in _IGNORE
+            and not (SLEEPS_BY_DESIGN and c.get("复位原因") == "DEEPSLEEP_RESET")]
+    # 解不出码时（横幅被截断）退回纯计数，并在证据里说明
+    reset_loop = n_rst >= RESET_LOOP_MIN and (bool(live) or not seen)
+
     checks["②无复位环"] = not reset_loop
     if reset_loop:
+        codes = "、".join(c.get("复位原因", "?") for c in seen) or "（正文里没解出复位码）"
         return Judgment(Verdict.AUTO_FIX,
-                        f"异常复位环（rst×{n_rst}, BOOT_OK×{n_boot}）",
-                        {**checks, "rst次数": n_rst, "BOOT_OK次数": n_boot},
-                        fix_hint=f"板子在反复重启（rst 出现 {n_rst} 次）。"
+                        f"异常复位环（rst×{n_rst}，来源：{rst_src}）",
+                        {**checks, "rst次数": n_rst, "计数口径": rst_src,
+                         "解出的复位码": codes},
+                        fix_hint=f"板子在反复重启（rst 出现 {n_rst} 次，"
+                                 f"解出的复位原因：{codes}）。"
                                  f"常见原因：看门狗超时、栈溢出、setup 里 panic。"
                                  f"串口输出：\n{out[-3000:]}")
 

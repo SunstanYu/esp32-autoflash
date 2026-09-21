@@ -62,6 +62,17 @@ class Target:
     # 原生 USB（ESP32-S3 TinyUSB）为 True；外挂 CP2102 那类为 False —— 那种板子
     # VID 恒定，这个信号不存在，判定层必须放弃用它归因。
     reenumerates_after_flash: bool = True
+
+    # ★ 这个固件【按设计】会深睡吗？
+    #
+    # 复位环判定要用它。ESP32 每次深睡唤醒都会产生一次 rst，
+    # 所以对 logger 那类固件，重复的 DEEPSLEEP_RESET 是正常节律；
+    # 而对常驻固件，【出现深睡本身就是故障】—— 2026-09-20 的 A5 bug
+    # （悬空 ADC 让节点误判没电、进无唤醒源深睡）正是这个形态。
+    #
+    # 注意不能笼统地把「正常类」复位都排除：上电复位重复出现说明
+    # 板子在反复掉电，那是故障不是正常。
+    sleeps_by_design: bool = False
     notes: str = ""
 
 
@@ -106,6 +117,7 @@ STARVED_LOGGER = Target(
     # 原来写的是 battery_mv_range，而组名是 battery，声明了等于没执行。
     numeric_checks={"battery_min": 3000, "battery_max": 7000},
     boot_window_s=3.0,
+    sleeps_by_design=True,        # logger 模式醒 20s 睡 10s
     expected_absent=("DHT11", "SD", "AS7343"),
     notes="PlatformIO 工程。logger 模式会进 deep sleep，串口是间歇的；"
           "display 模式常驻但不采样。判定窗口要比占位固件宽。",

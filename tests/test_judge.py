@@ -12,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import bootinfo
 import judge
 from judge import Verdict
 
@@ -121,5 +122,62 @@ check("空串口 + 板子跑起来了 → 仍走自动修复",
                        board_reenumerates=True).verdict.value, "auto_fix")
 check("提示词里的文件名来自档案，不写死 sketch.ino",
     "sketch.ino" in judge.judge_serial(_empty, 0).fix_hint, True)
+
+print("\n★ 复位环判定（2026-09-20 修掉三个 bug）")
+# 旧判据：n_rst >= 2 and out.count("BOOT_OK") >= 2
+#   ① BOOT_OK 字面量写死 → starved-tasks 档案下这条判据【完全失效】
+#   ② n_rst 取全量、n_boot 取截断正文，两个口径不可比
+#   ③ `or` 把权威来源的合法 0 当假值，掉进正文回退分支
+# 新判据靠 ROM 横幅的复位码分类，与任何工程的词汇无关。
+
+def _j(out, stats=None):
+    return judge.judge_serial(
+        {"输出": out, "客观统计": stats or {}, "行数": out.count("\n") + 1}, 0)
+
+
+_LOOP = ("rst:0xb (TG0WDT_CPU_RESET),boot:0x8 (X)\nx\n"
+         "rst:0xb (TG0WDT_CPU_RESET),boot:0x8 (X)\ny")
+check("两次看门狗复位 → 判复位环",
+      "复位环" in _j(_LOOP, {"复位标记出现次数": 2}).reason, True)
+
+# ★ 深睡复位算不算「环」，取决于【档案声明了这个固件会不会深睡】。
+# 不能笼统排除整个 normal 类 —— 这是第一版改错的地方，被旧用例
+# （两次 POWERON）当场抓住：上电复位重复说明板子在反复掉电，那是故障。
+# 而常驻固件出现深睡更是故障本身 —— A5 那个 bug 就是悬空 ADC 让节点
+# 误判没电、进了无唤醒源的深睡。
+_SLEEP = ("rst:0x5 (DEEPSLEEP_RESET),boot:0x8 (X)\nx\n"
+          "rst:0x5 (DEEPSLEEP_RESET),boot:0x8 (X)\ny")
+check("selftest（不深睡）下两次深睡复位 → 判复位环",
+      "复位环" in _j(_SLEEP, {"复位标记出现次数": 2}).reason, True)
+check("selftest 的档案没声明会深睡", judge.SLEEPS_BY_DESIGN, False)
+
+_POWER = ("rst:0x1 (POWERON),boot:0x8 (X)\nx\n"
+          "rst:0x1 (POWERON),boot:0x8 (X)\ny")
+check("两次上电复位 → 判复位环（板子在反复掉电）",
+      "复位环" in _j(_POWER, {"复位标记出现次数": 2}).reason, True)
+
+# esptool 拨 DTR 的复位属 host，烧录后必然出现
+_HOST = ("rst:0x16 (USB_JTAG_CHIP_RESET),boot:0x8 (X)\nx\n"
+         "rst:0x16 (USB_JTAG_CHIP_RESET),boot:0x8 (X)\ny")
+check("两次 esptool 复位 → 【不】判复位环",
+      "复位环" in _j(_HOST, {"复位标记出现次数": 2}).reason, False)
+
+# ★ bug ③：权威来源说 0，就是 0
+check("全量统计说 0 时不回退正文重数",
+      "复位环" in _j("rst:0xb (X) rst:0xb (X) rst:0xb (X)\nok",
+                    {"复位标记出现次数": 0}).reason, False)
+
+# ★ bug ②：口径要在证据里说清楚
+_r = _j(_LOOP, {"复位标记出现次数": 2})
+check("证据里标明了计数口径", _r.details.get("计数口径"), "全量统计")
+check("键缺失时才回退正文并标注",
+      _j(_LOOP).details.get("计数口径"), "正文（已截断，可能少数）")
+check("证据里列出解出的复位码",
+      "TG0WDT_CPU_RESET" in _r.details.get("解出的复位码", ""), True)
+
+# bootinfo.all_resets 本身
+check("all_resets 解出每一次而不只是最后一次",
+      len(bootinfo.all_resets(_LOOP)), 2)
+check("all_resets 空输入不炸", bootinfo.all_resets(""), [])
 
 sys.exit(1 if fails else 0)

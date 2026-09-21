@@ -94,6 +94,34 @@ def _inner(p: str) -> str:
     return p[1:-1] if p else ""
 
 
+def all_resets(serial_text: str) -> list[dict]:
+    """解出文本里【每一次】复位，不只是最后一次。
+
+    ★ 为什么需要它（2026-09-20）
+    `parse()` 只取最后一次 —— 对「这次启动是怎么来的」够用，但对
+    「这个窗口里复位了几次、都是什么原因」不够。而复位环判定要的正是后者：
+
+        rst:0x1  POWERON_RESET       → normal    上电，不算
+        rst:0x5  DEEPSLEEP_RESET     → normal    深睡唤醒，不算
+        rst:0xb  TG0WDT_CPU_RESET    → firmware  看门狗，算
+        rst:0x16 USB_JTAG_CHIP_RESET → host      esptool 拨 DTR，不算
+
+    logger 模式每次深睡唤醒都会产生一次 rst，只数次数必然误报；
+    按【指向】分类之后才判得准。
+
+    实测三次复位的文本里 parse() 只返回最后那个 0xb，前两次的原因丢了。
+    """
+    out: list[dict] = []
+    for m in _RST_RE.finditer(serial_text or ""):
+        code = int(m.group(1), 16)
+        name, why, layer = _RESET.get(
+            code, (f"UNKNOWN_0x{code:x}", "码表里没有这个值", "unknown"))
+        out.append({"复位码": f"0x{code:x}",
+                    "复位原因": _inner(m.group(2)) or name,
+                    "复位含义": why, "指向": layer})
+    return out
+
+
 def parse(serial_text: str) -> dict:
     """返回本次串口窗口里能解出的启动信息。解不出来就返回空 dict —— 不猜。"""
     if not serial_text:

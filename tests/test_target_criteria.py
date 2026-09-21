@@ -52,5 +52,16 @@ chk("停在下载模式 → 问人",
     v("rst:0x1 (POWERON),boot:0x0 (DOWNLOAD(USB/UART0))\nwaiting"), "ask_human")
 chk("esptool 复位属正常（每轮烧完都会出现），不影响 PASS", v(REAL), "pass")
 
+# ★ 深睡复位的忽略规则跟着档案走（starved-tasks 是常驻模式，不该睡）
+print("\n复位环 · 深睡按档案判：")
+_SLEEP = ("rst:0x5 (DEEPSLEEP_RESET),boot:0x8 (X)\nx\n"
+          "rst:0x5 (DEEPSLEEP_RESET),boot:0x8 (X)\ny")
+_r = judge.judge_serial(
+    {"输出": _SLEEP, "客观统计": {"复位标记出现次数": 2}, "行数": 3}, 0)
+chk("starved-tasks（常驻）下深睡复位 → 判复位环", "复位环" in _r.reason, True)
+chk("该档案没声明会深睡", judge.SLEEPS_BY_DESIGN, False)
+
 print(f"\n  {ok} 过 / {fail} 挂")
 sys.exit(1 if fail else 0)
+
+
