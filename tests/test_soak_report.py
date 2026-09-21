@@ -11,6 +11,7 @@
   · 局限那一节不能省
 """
 import pathlib
+import re
 import sys
 import tempfile
 import time
@@ -108,6 +109,23 @@ check("md 里有复现命令", "soak.py" in MD, True)
 check("md 里引用了意图文件路径", SPEC.source in MD, True)
 check("md 里带上 intent 原文", SPEC.intent.splitlines()[0] in MD, True)
 check("终端摘要不含 md 表格语法", "| --- |" in TERM, False)
+
+# ★ 章节编号必须连续。取证那节没有取证时整节不出现，编号要跟着往前挪。
+#   2026-09-21 实测跑出来的报告是「三、… 五、局限」—— 中间空了个四。
+#   纯观感问题，但它说明编号是手写死的，加一节就会错位，所以钉住。
+def _sections(md):
+    return re.findall(r"^## ([一二三四五六七八九])、", md, re.M)
+
+
+check("无取证时章节编号连续", _sections(MD), ["一", "二", "三", "四"])
+
+_R2 = make_run([W(0, body(), "settle")] + [W(i, body()) for i in range(1, 15)])
+_R2.forensics = {"coredump": {"崩溃任务": "sensor"}}
+check("有取证时多一节且编号仍连续",
+      _sections(soak_report.render(_R2, md=True)), ["一", "二", "三", "四", "五"])
+check("有取证时取证那节真的出现",
+      "崩溃任务" in soak_report.render(_R2, md=True), True)
+
 
 print("\n落盘")
 _d = pathlib.Path(tempfile.mkdtemp())
