@@ -65,6 +65,10 @@ class S(TypedDict, total=False):
     run_id: str                  # 本次运行标识
     review: dict                 # PASS 复审的结果（不影响 outcome）
     forensics_request: list      # 诊断节点申请的板子取证（在终止路径上才执行）
+    # ★ 累积型：模型选「问人」时人给的回答。
+    # 必须累积不能覆盖 —— 一次跑里可以问好几个不同的问题，
+    # 后一个答案覆盖掉前一个，等于让模型忘掉刚问到的事实。
+    human_answers: Annotated[list, operator.add]
     forensics_result: dict       # 取证结果（跨轮累计，会喂回给模型）
     board_offline: bool          # 破坏性取证把应用停了，下一跳必须重烧
 
@@ -308,13 +312,28 @@ async def n_diagnose(s: S) -> dict:
         # ★ 把已经查到的板子信息喂回去。不喂的话模型看不到自己申请的结果，
         # 会一遍遍重复申请同一项，白烧预算。
         forensics_seen=s.get("forensics_result"),
+        answers=s.get("human_answers"),
         log=_log)
     ret = {"action": d.action, "action_why": d.why, "action_note": d.note,
            "decisions": [{"round": rnd, "action": d.action, "why": d.why,
                           "reason_seen": s.get("reason", ""),
+                          "question": d.question,
                           "forensics": d.forensics}]}
     if d.forensics:
         ret["forensics_request"] = list(dict.fromkeys(d.forensics))
+
+    # ★ 「问人」时，待办由【模型】写，不是判定层。
+    # 这是它唯一能把「我不知道什么」说出口的地方。
+    if d.action == "问人":
+        q = (d.question or d.why or "").strip()
+        ret.update({
+            "verdict": Verdict.ASK_HUMAN.value,
+            "reason": f"模型有一个问题：{q[:160]}" if q else "模型选择问人但没写问题",
+            "human_todo": {"动作": q or "（模型没写具体问题）",
+                           "为什么": d.why,
+                           "做完之后": "读串口",
+                           "是提问": True},
+        })
 
     # ★ 2026-09-20 接上。S 里一直声明着 serial_duration、n_read_serial 也一直
     # 在读，但【全仓库没有任何一处写它】——「再采数据可以调长采集时间」
@@ -411,6 +430,32 @@ def _ask_human(todo: dict) -> bool:
     return _s.stdin.readline().strip().lower() not in ("q", "quit", "n", "no")
 
 
+def _ask_question(todo: dict) -> str:
+    """模型自己答不了、要问人的那个问题。
+
+    和 _ask_human 的区别在返回值：那边只要知道「做完了没」（bool），
+    这边要的是【内容】。回空串 = 人没答上来或不想答，按「没拿到」处理，
+    不要把空串当成一个答案喂回模型。
+    """
+    import select
+    import sys as _s
+
+    _log("\n" + "─" * 58)
+    _log(f"❓ agent 有一个它自己答不了的问题：")
+    _log(f"   {todo.get('动作', '(模型没写具体问题)')}")
+    _log(f"   它为什么要问：{todo.get('为什么', '')}")
+    _log(f"   [直接打字回答 / 空行或 q = 我也说不好，别等了"
+         f" / {HUMAN_WAIT_TIMEOUT_S // 60} 分钟无输入自动放弃]")
+    _log("─" * 58)
+
+    ready, _, _ = select.select([_s.stdin], [], [], HUMAN_WAIT_TIMEOUT_S)
+    if not ready:
+        _log(f"   （等待超过 {HUMAN_WAIT_TIMEOUT_S // 60} 分钟，自动收摊）")
+        return ""
+    ans = _s.stdin.readline().strip()
+    return "" if ans.lower() in ("q", "quit", "n", "no") else ans
+
+
 async def n_wait_human(s: S) -> dict:
     todo = dict(s.get("human_todo") or {})
     tried = s.get("human_retry", 0)
@@ -451,8 +496,22 @@ async def n_wait_human(s: S) -> dict:
         _log(f"\n（已经请你介入 {tried} 次仍未通过，不再等了）")
         return base
     if not _interactive():
-        _log(f"\n⏸ 需要人工：{todo.get('动作')}（非交互模式，不等待）")
+        # 非交互（评测批跑 / CI）：不等待，直接收摊。
+        # 但问题本身已经写进 decisions 的 question 字段了 ——
+        # 「模型多久卡在一次『不知道意图』上」是评测想量的东西，
+        # 而在这条路径上它是唯一的痕迹。
+        head = "❓ agent 有问题" if todo.get("是提问") else "⏸ 需要人工"
+        _log(f"\n{head}：{todo.get('动作')}（非交互模式，不等待）")
         return base
+
+    # ★ 提问形态：拿到的是一句话，不是一个「做完了」。
+    if todo.get("是提问"):
+        ans = _ask_question(todo)
+        if not ans:
+            return base                  # 人也不知道 —— 那就真该收摊了
+        return {**base, "human_retry": tried + 1,
+                "human_resume": todo["做完之后"],
+                "human_answers": [{"问": todo.get("动作", ""), "答": ans}]}
 
     if not _ask_human(todo):
         return base
@@ -564,6 +623,7 @@ def after_diagnose(s: S) -> str:
     action = s.get("action", "改代码")
     return {
         "查板子":   "取证",
+        "问人":     "等人",
         "改代码":   "修复",
         "再采数据": "再采数据",
         "查文档":   "查文档",

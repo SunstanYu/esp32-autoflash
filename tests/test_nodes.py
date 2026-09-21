@@ -424,7 +424,7 @@ with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "因为 X")
     out = f.run_node(graph.n_diagnose, {"fix_round": 1, "decisions": []})
     check("D1 键集", set(out), {"action", "action_why", "action_note", "decisions"})
     check("D1 决策记录键集", set(out["decisions"][0]),
-          {"round", "action", "why", "reason_seen", "forensics"})
+          {"round", "action", "why", "reason_seen", "question", "forensics"})
 
 with sealed(mcp=FakeMCP(),
             decisions=[diagnose.Decision("查板子", "x",
@@ -467,6 +467,89 @@ with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("再采数据", "x")]) a
 with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "x")]) as f:
     out = f.run_node(graph.n_diagnose, {"decisions": []})
     check("D9 其它动作不动时长", "serial_duration" in out, False)
+
+
+# ══════════════════════════════════════════ 「问人」这条闭环（2026-09-21）
+
+print("\n「问人」—— 模型自己提问 → 人回答 → 答案回到模型手里")
+
+# 这一节验的是【整条回路通不通】，不是某个字段在不在。
+# 「问人」最容易写成一个死胡同：问出去了，人答了，下一轮模型看不见答案，
+# 于是再问一遍 —— 表面上每个字段都对，功能是坏的。
+
+Q = "这块板的电池分压是 200k/100k 吗？我要拿它换算 ADC 读数"
+
+with sealed(mcp=FakeMCP(),
+            decisions=[diagnose.Decision("问人", "缺一个只有人知道的硬件参数",
+                                         question=Q)]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    check("Q1 路由到等人（不是问人节点）", graph.after_diagnose(out), "等人")
+    check("Q1 判定是 ask_human", out["verdict"], "ask_human")
+    # ★ 关键：待办里的「动作」必须是【模型写的问题】原文。
+    #   六处 human_todo 全是判定层写的，模型选了动作却说不出自己要问什么 ——
+    #   这条就是那个缺口补上没有的判据。
+    check("Q1 待办动作 = 模型的问题原文", out["human_todo"]["动作"], Q)
+    check("Q1 标成提问形态", out["human_todo"]["是提问"], True)
+    check("Q1 问题进了决策记录（评测要量它）", out["decisions"][0]["question"], Q)
+
+# 模型选了「问人」却没写问题 —— 不能崩，也不能假装有问题
+with sealed(mcp=FakeMCP(),
+            decisions=[diagnose.Decision("问人", "说不清", question="")]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    check("Q2 没写问题时退回到 why", out["human_todo"]["动作"], "说不清")
+with sealed(mcp=FakeMCP(),
+            decisions=[diagnose.Decision("问人", "", question="")]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    check("Q2 连 why 都没有也不崩", "没写具体问题" in out["human_todo"]["动作"], True)
+
+TODO_Q = {"动作": Q, "为什么": "缺硬件参数", "做完之后": "读串口", "是提问": True}
+
+# 人回答了 → 答案必须【累积】进状态
+with sealed(forensics={}, interactive=True,
+            ask_question=lambda todo: "是 200k/100k") as f:
+    out = f.run_node(graph.n_wait_human, {"human_todo": dict(TODO_Q), "human_retry": 0})
+    check("Q3 走的是提问分支（拿到的是内容不是 bool）",
+          out["human_answers"], [{"问": Q, "答": "是 200k/100k"}])
+    check("Q3 给了恢复路径", out["human_resume"], "读串口")
+    check("Q3 提问也算一次人工介入", out["human_retry"], 1)
+
+# 人也不知道 → 不能把空串当成一个答案喂回去（那是编造事实）
+with sealed(forensics={}, interactive=True, ask_question=lambda todo: "") as f:
+    out = f.run_node(graph.n_wait_human, {"human_todo": dict(TODO_Q), "human_retry": 0})
+    check("Q4 人答不上来 → 不写答案", "human_answers" in out, False)
+    check("Q4 也不给恢复路径", "human_resume" in out, False)
+
+# 非交互（评测批跑）：不等待，但也不能悄悄编一个答案
+with sealed(forensics={}, interactive=False) as f:
+    out = f.run_node(graph.n_wait_human, {"human_todo": dict(TODO_Q), "human_retry": 0})
+    check("Q5 非交互不等待", "human_resume" in out, False)
+    check("Q5 非交互不产生答案", "human_answers" in out, False)
+
+# ★ Q6：回路的另一半 —— 答案必须真的走到模型眼前。
+#   上面几条全绿而这条红，就正是「死胡同」那个形态。
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "有参数了")]) as f:
+    f.run_node(graph.n_diagnose,
+               {"decisions": [], "human_answers": [{"问": Q, "答": "是 200k/100k"}]})
+    check("Q6 回答传给了 decide",
+          f.model.decide_kwargs[-1]["answers"], [{"问": Q, "答": "是 200k/100k"}])
+
+# ★ Q7：上面那条只验到【接缝】—— 节点把 answers 交给了 decide。
+#   变异测试当场证明它不够：把 decide 里渲染那一行删掉，Q6 照样绿。
+#   真正要保证的是【答案出现在模型看到的文本里】，所以断言下沉到拼装本身。
+_hb = diagnose.history_block([], [], [{"问": Q, "答": "是 200k/100k"}])
+check("Q7 回答出现在喂给模型的文本里", "是 200k/100k" in _hb, True)
+check("Q7 问题也带上（不然答案没有上下文）", Q in _hb, True)
+check("Q7 没有回答时不凭空加块", diagnose.history_block([], [], []), "")
+# 人没答上来时写的是空答案 —— 不能渲染成「人说：（空）」当事实喂回去
+check("Q7 空答案不进文本", diagnose.history_block([], [], [{"问": Q, "答": ""}]), "")
+
+with sealed(mcp=FakeMCP(),
+            fixes=[{"edits": [], "说明": "（桩）", "基础设施失败": ""}]) as f:
+    f.run_node(graph.n_fix,
+               {"fix_hint": "x", "fix_round": 0,
+                "human_answers": [{"问": Q, "答": "是 200k/100k"}]})
+    check("Q6 回答也进了修复节点的记忆",
+          "是 200k/100k" in f.model.fix_kwargs[-1]["memory_block"], True)
 
 
 # ══════════════════════════════════════════ n_fix

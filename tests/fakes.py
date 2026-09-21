@@ -225,7 +225,7 @@ class Sealed:
 @contextlib.contextmanager
 def sealed(*, mcp=None, decisions=None, fixes=None, forensics=None,
            board_identity=None, docs=None, review=None, review_enabled=False,
-           interactive=False, ask_human=None, find_elf=None,
+           interactive=False, ask_human=None, ask_question=None, find_elf=None,
            nudge=True, target="selftest",
            max_rounds=None, max_decisions=None, max_flash_retry=None,
            max_human_retry=None):
@@ -338,6 +338,12 @@ def sealed(*, mcp=None, decisions=None, fixes=None, forensics=None,
     patch(graph, "_ask_human",
           _wrap_ask(ask_human) if ask_human is not None
           else _deny("graph._ask_human（会真的 select.select 等 10 分钟）"))
+    # ★ 提问形态走的是【另一个函数】。不单独打桩的话，L1 只覆盖了 _ask_human，
+    # 提问那条路会真的 select.select 等 10 分钟 ——
+    # 这正是「新增入口 = 新增 seam」那条（soak.py 上踩过一次）。
+    patch(graph, "_ask_question",
+          _wrap_ask(ask_question) if ask_question is not None
+          else _deny("graph._ask_question（会真的 select.select 等 10 分钟）"))
     patch(backtrace, "find_elf", find_elf or (lambda *a, **k: None))
 
     # ---- L2 backstop ----

@@ -31,13 +31,35 @@ check("十一个节点（含「等人」「取证」）", nodes,
       {"状态", "编译", "烧录", "读串口", "诊断", "查文档", "再采数据", "修复",
        "结束", "等人", "取证"})
 
-print("② 诊断的六个出口都能正确派发（agent 自主性的落点）")
+print("② 诊断的七个出口都能正确派发（agent 自主性的落点）")
 for action, node in [("改代码", "修复"), ("再采数据", "再采数据"), ("查文档", "查文档"),
-                     ("重烧一次", "烧录"), ("查板子", "取证"), ("升级给人", "问人")]:
+                     ("重烧一次", "烧录"), ("查板子", "取证"),
+                     ("问人", "等人"), ("升级给人", "问人")]:
     check(f"{action} → {node}", graph.after_diagnose({"action": action}), node)
 check("未知动作兜底到修复", graph.after_diagnose({"action": "瞎编的"}), "修复")
-check("动作菜单就是这六个", set(diagnose.ACTIONS),
-      {"改代码", "再采数据", "查文档", "重烧一次", "查板子", "升级给人"})
+
+# ★ 「档案换了这里没跟着换」是这个项目最常犯的一类错（已记到第 8 例）。
+#   加「查板子」时 README 的动作表就没跟着改，一直写着「五个动作」，
+#   直到今天加「问人」才发现。文档对不上代码，模型行为变了而人还按旧图理解 ——
+#   所以给动作空间加一道最便宜的守卫：每个动作名必须在 README 里出现。
+#   第一版我写的是「动作名出现在 README 里」—— 变异测试当场证明它太松：
+#   把动作表那行改掉，断言照样绿，因为「问人」同时是个【节点名】，
+#   在流程图里也出现。子串命中的是无关的那一处。
+#   所以只认动作表的首列。
+_readme = (Path(__file__).resolve().parent.parent / "README.md").read_text("utf-8")
+_documented = {row.split("|")[1].strip().strip("*")
+               for row in _readme.splitlines()
+               if row.startswith("|") and row.count("|") >= 3}
+check("每个动作在 README 的动作表里都有一行",
+      sorted(a for a in diagnose.ACTIONS if a not in _documented), [])
+check("动作菜单就是这七个", set(diagnose.ACTIONS),
+      {"改代码", "再采数据", "查文档", "重烧一次", "查板子", "问人", "升级给人"})
+# ★ 「问人」和「升级给人」必须是两个动作、且落在两个不同节点。
+#   合并成一个 = 模型没法区分「我判完了」和「我判不了」，
+#   后者只能伪装成前者 —— 实测见过它把「不知道」包装成「硬件问题」。
+check("问人 ≠ 升级给人（两个节点）",
+      graph.after_diagnose({"action": "问人"}) !=
+      graph.after_diagnose({"action": "升级给人"}), True)
 
 print("③ 终止条件由代码决定，不问模型")
 check("PASS → 直接结束",
@@ -339,7 +361,6 @@ check("待办也还在", "按一下 RESET" in _msg["final_message"], True)
 # 两个档案下 _entry_name() 必须【不相等】，且各自等于 basename(sketch_dir)+".ino"。
 
 print("⑰ 「查板子」：模型可反复调用的硬件观察")
-check("六个动作", len(_dg.ACTIONS), 6)
 check("查板子在动作空间里", "查板子" in _dg.ACTIONS, True)
 
 # ★ 只查免费项 → 板子没被动过，直接回诊断继续判断

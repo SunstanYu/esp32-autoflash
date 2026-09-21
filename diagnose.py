@@ -70,6 +70,19 @@ ACTIONS = {
               "适用于：涉及具体外设寄存器配置、API 用法不确定。",
     "重烧一次": "不改代码，重新烧录一次。适用于：怀疑上次烧录没生效、"
                 "或板子状态异常（注意：会消耗烧录预算）。",
+    # ★ 第七个动作（2026-09-21）。和「升级给人」是两回事：
+    #
+    #   升级给人 = 我判断完了，结论是【这不归代码管】
+    #   问人     = 我判断不了，因为缺一个【只有你知道】的信息
+    #
+    # 之前没有后者，模型只能硬猜，或者把「不知道」包装成「硬件问题」——
+    # 2026-09-20 实测见过一次：它声称 board_identity 显示了某个结果，
+    # 而那个函数一次都没被调用。给不确定一条正规出路，
+    # 比堵死它更能减少编造。
+    "问人": "把一个具体问题抛给人，等他回答之后再继续。适用于：判据和源码都看过了，"
+            "但缺一个只有人才知道的信息（这块板到底接了什么、某个常量的物理含义、"
+            "这个行为是不是预期）。**必须在 question 字段里写出具体问题**，"
+            "不要写「需要人工介入」这种没有信息量的话。",
     "升级给人": "停下来交给人。适用于：【读过源码之后】确认代码没问题，"
                 "现象只能由硬件/接线/供电/环境解释；或连续尝试无进展。",
 }
@@ -96,7 +109,8 @@ PROMPT = """你是 ESP32 固件调试闭环里的【诊断决策环节】。
 要求：
 1. 只输出一个 JSON，不要有别的文字。格式：
    {{"action": "动作名", "why": "一句话理由", "note": "给下一环节的补充信息（可省略）",
-    "forensics": ["你想要的板子取证项，可省略；见下面「可申请的取证」"]}}
+    "forensics": ["你想要的板子取证项，可省略；见下面「可申请的取证」"],
+    "question": "选「问人」时必填：要问的那个具体问题"}}
 2. action 必须是上面五个之一，一字不差。
 3. 不要选「改代码」仅仅因为它是默认选项 —— 如果信息不足，先「再采数据」；
    如果涉及寄存器/API 用法不确定，先「查文档」。
@@ -171,6 +185,12 @@ class Decision:
     # 所以是【提议】：模型说它需要什么证据，图在【终止路径】上执行 ——
     # 那时这一轮本来就要结束了，破坏运行状态不再有代价。
     forensics: list = field(default_factory=list)
+
+    # 选「问人」时要问的那个具体问题。
+    # human_todo 现在六处全是判定层（纯代码）写的 ——
+    # 模型选了「升级给人」，人看到的却是判定层预设的那条，
+    # 模型自己想说什么没有地方放。
+    question: str = ""
 
 
 # 诊断节点的能力清单 —— 只读，不含任何会改变世界的工具。
@@ -263,7 +283,8 @@ def _parse(text: str) -> Decision:
                 fx = d.get("forensics") or []
                 fx = [x for x in fx if isinstance(x, str)] if isinstance(fx, list) else []
                 return Decision(act, str(d.get("why", "")), str(d.get("note", "")),
-                                text, forensics=fx)
+                                text, forensics=fx,
+                                question=str(d.get("question", "")))
         except json.JSONDecodeError:
             pass
     # 兜底：文本里提到哪个动作就用哪个
@@ -282,17 +303,36 @@ def _parse(text: str) -> Decision:
     return Decision("改代码", "（模型输出无法解析，回退到默认动作）", "", text)
 
 
+def history_block(history: list, rounds: list | None = None,
+                  answers: list | None = None) -> str:
+    """拼装喂给模型的「之前发生了什么」。
+
+    ★ 单独抽成纯函数，是为了让「回答有没有真的进 prompt」可断言。
+    原先这段内联在 decide 里，能验的只有「节点把 answers 传给了 decide」——
+    那是【接缝】，不是【效果】：把渲染那一行删掉，接缝断言照样全绿。
+    变异测试当场抓到了这一点。
+    """
+    hist = _memory.timeline(history, rounds or [])
+    # 选过「问人」并且真拿到回答时，回答必须回到这里 ——
+    # 否则「问人」是个死胡同：问完了，下一轮模型看不见答案，只好再问一遍。
+    qa = _memory.answers_block(answers or [])
+    if qa:
+        hist = (hist + "\n" + qa) if hist else qa
+    return hist
+
+
 async def decide(*, fix_round: int, max_rounds: int, reason: str,
                  details: dict, fix_hint: str, history: list,
                  rounds: list | None = None,
                  forensics_seen: dict | None = None,
+                 answers: list | None = None,
                  log=print) -> Decision:
     """让模型决定下一步。
 
     forensics_seen：之前几轮「查板子」拿到的证据。必须喂回去 ——
     否则模型申请了取证却看不到结果，会一遍遍重复申请同一项。
     """
-    hist = _memory.timeline(history, rounds or [])
+    hist = history_block(history, rounds, answers)
 
     actions_txt = "\n".join(f"  · {k}：{v}" for k, v in ACTIONS.items())
 

@@ -108,6 +108,22 @@ def timeline(decisions: list, rounds: list, keep: int = 3) -> str:
     return "\n".join(out) + "\n"
 
 
+def answers_block(answers: list, keep: int = 3) -> str:
+    """人对模型提问的回答。
+
+    只有一处渲染，诊断节点和修复节点共用 —— 两边措辞不一致的话，
+    模型在两个节点看到的「事实」就不是同一份。
+    """
+    qa = [a for a in (answers or []) if a.get("答")]
+    if not qa:
+        return ""
+    out = ["你问过人，人已经回答了（这是【人给的事实】，比你的推断可信；别再问同样的问题）："]
+    for a in qa[-keep:]:
+        out.append(f"  问：{a.get('问', '')}")
+        out.append(f"  答：{a.get('答', '')}")
+    return "\n".join(out) + "\n"
+
+
 def working_memory(state: dict, keep: int = 3) -> str:
     """给调模型的节点用的一整块记忆。state 是 LangGraph 的 S。"""
     import json
@@ -115,6 +131,9 @@ def working_memory(state: dict, keep: int = 3) -> str:
     tl = timeline(state.get("decisions") or [], state.get("rounds") or [], keep)
     if tl:
         blocks.append(tl)
+    qa = answers_block(state.get("human_answers") or [], keep)
+    if qa:
+        blocks.append(qa)
     fx = state.get("forensics_result")
     if fx:
         blocks.append("已经查到的板子信息（别重复查）：\n  " +
