@@ -279,16 +279,41 @@ def sealed(*, mcp=None, decisions=None, fixes=None, forensics=None,
           (lambda: board_identity) if board_identity is not None
           else _deny("forensics.board_identity"))
 
+    # nudge 要计数：「首次烧录不该戳板子、重试才戳」这条契约
+    # 只有数调用次数才验得了（不是看 L2 的 escapes —— nudge 是 L1 出口）
+    _nudge_calls: list = []
+
+    def _fake_nudge(*a, **k):
+        _nudge_calls.append({"args": a, "kwargs": k})
+        return True
     patch(recover_board, "nudge",
-          (lambda *a, **k: True) if nudge else _deny("recover_board.nudge"))
+          _fake_nudge if nudge else _deny("recover_board.nudge"))
+
+    # ask_human 收到的 todo 要能被看到 —— 「破坏性取证后待办追加 RESET 提示」
+    # 这条，追加发生在 n_wait_human 的局部变量上，只能从这里观察
+    _ask_seen: list = []
+
+    def _wrap_ask(fn):
+        def _f(todo):
+            _ask_seen.append(dict(todo))
+            return fn(todo)
+        return _f
+    # docs_rag.lookup 是 async —— 桩成同步的话节点里的 await 会炸
+    _docs_calls: list = []
+
+    async def _fake_lookup(q, context=""):
+        _docs_calls.append({"q": q, "context": context})
+        if isinstance(docs, Exception):
+            raise docs
+        return docs
     patch(docs_rag, "lookup",
-          (lambda *a, **k: docs) if docs is not None else _deny("docs_rag.lookup"))
+          _fake_lookup if docs is not None else _adeny("docs_rag.lookup"))
     patch(rmod, "enabled", lambda: review_enabled)
     patch(rmod, "review",
           (_areturn(review)) if review is not None else _adeny("review.review"))
     patch(graph, "_interactive", lambda: interactive)
     patch(graph, "_ask_human",
-          ask_human if ask_human is not None
+          _wrap_ask(ask_human) if ask_human is not None
           else _deny("graph._ask_human（会真的 select.select 等 10 分钟）"))
     patch(backtrace, "find_elf", find_elf or (lambda *a, **k: None))
 
@@ -338,7 +363,11 @@ def sealed(*, mcp=None, decisions=None, fixes=None, forensics=None,
         pass
 
     try:
-        yield Sealed(fake_mcp, model, ff, log, tmproot, escapes)
+        sealed_obj = Sealed(fake_mcp, model, ff, log, tmproot, escapes)
+        sealed_obj.docs_calls = _docs_calls
+        sealed_obj.nudge_calls = _nudge_calls
+        sealed_obj.ask_seen = _ask_seen
+        yield sealed_obj
     finally:
         for obj, name, old in reversed(saved):
             if old is _MISSING:
