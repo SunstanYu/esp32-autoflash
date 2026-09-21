@@ -56,6 +56,8 @@ def _child(tid: str) -> int:
         "sketch_dir": config.SKETCH_DIR,
         "allow_root": config.ALLOW_ROOT,
         "fail_markers": tuple(t.fail_markers),
+        "reading_notes": t.reading_notes,
+        "sleeps": t.sleeps_by_design,
     }
 
     # 空串口的 fix_hint 里的文件名必须来自档案
@@ -203,7 +205,8 @@ for tid in ("selftest", "starved-tasks"):
 A, B = FACTS.get("selftest", {}), FACTS.get("starved-tasks", {})
 
 print("\n档案相关：两边必须【不同】（相同就说明写死了）")
-for key, label in (("entry", "入口文件名"), ("expect", "期望关键字"),
+for key, label in (("reading_notes", "阅读提示"),
+                   ("entry", "入口文件名"), ("expect", "期望关键字"),
                    ("numeric", "数值判据键名"), ("stats_re", "stats 正则"),
                    ("sketch_dir", "工程目录")):
     check(f"TD2 {label} 随档案变", A.get(key) != B.get(key), True)
@@ -213,6 +216,15 @@ check("TD3 starved-tasks 的入口名", B.get("entry"), "spdl_build.ino")
 check("TD3 空串口的 fix_hint 里用的是档案的入口名",
       A.get("hint_entry", "").count("sketch.ino") == 1 and
       B.get("hint_entry", "").count("spdl_build.ino") == 1, True)
+
+# ★ 阅读提示是「怎么读这个工程的输出」，必须跟着档案走。
+# diagnose 的 PROMPT 里原来写死「STATS n 是滑动窗口已填充数」——
+# 那是占位固件的语义，换个工程就是一条和它串口毫无关系的规则。
+check("TD7 每个档案都写了阅读提示",
+      all(f.get("reading_notes") for f in (A, B)), True)
+check("TD7 提示里提到的是各自的输出格式",
+      "STATS" in A.get("reading_notes", "") and
+      "SUPERV" in B.get("reading_notes", ""), True)
 
 check("TD4 allow_root 包住 sketch_dir",
       all(f.get("sketch_dir", "").startswith(f.get("allow_root", "/nope"))
@@ -239,5 +251,92 @@ check("starved-tasks 有 fail_markers", bool(B.get("fail_markers")), True)
 check("加上标记后不再 PASS", B.get("verdict_with_marker") != "pass", True)
 check("selftest 没有 fail_markers（不该被对面的判据影响）",
       A.get("fail_markers"), [])
+
+
+
+# ═══════════════════════════════════════════ TS4 · 判定层不许有档案词汇
+
+print("\nTS4 · 判定层不许出现任何档案词汇的字面量")
+print("      （TS1 只扫写死的路径，抓不到 BOOT_OK —— 而那一处让复位环检测")
+print("        对 starved-tasks 完全失效，一年都不会有人发现）")
+
+import ast                                        # noqa: E402
+
+# 词汇表 = 所有档案声明过的串
+VOCAB = {v: f"{t.id}.{f}"
+         for t in _t.TARGETS.values()
+         for f in ("expect_keywords", "fail_markers",
+                   "hardware_present", "expected_absent")
+         for v in (getattr(t, f, ()) or ())}
+
+# 判定层 + 把判据说明喂给模型的那几个
+VERDICT_LAYER = ("judge.py", "diagnose.py", "fixer.py", "review.py")
+
+
+def scan_source(src: str, vocab: dict) -> list:
+    """找出源码里等于/包含任何档案词汇的【代码字面量】。
+
+    四条实现要点，缺一条就会有假阳性或假阴性：
+      ① 用 ast 不用正则 —— 注释里对历史 bug 的引用是合法的，
+         而那些注释恰恰是这个仓库最有价值的部分
+      ② 排除 docstring —— 这些文件的 docstring 大量引用 "BOOT_OK"
+         "task stalled" 作为历史说明
+      ③ 剪掉 `if __name__ == "__main__":` 整块 —— 演示夹具允许带
+         档案味道，它永远不参与判定
+      ④ 两个方向都要 ≥5 字符 —— 否则 "SD"（expected_absent）会打中
+         "SDK 异常"，"free" 会打中 "[SUPERV] stack_free"
+    """
+    tree = ast.parse(src)
+    for node in ast.walk(tree):                    # ③
+        body = getattr(node, "body", None)
+        if not isinstance(body, list):
+            continue
+        node.body = [st for st in body
+                     if not (isinstance(st, ast.If)
+                             and isinstance(st.test, ast.Compare)
+                             and isinstance(st.test.left, ast.Name)
+                             and st.test.left.id == "__name__")]
+    docs = set()                                   # ②
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef,
+                             ast.AsyncFunctionDef, ast.ClassDef)):
+            if node.body and isinstance(node.body[0], ast.Expr) \
+                    and isinstance(node.body[0].value, ast.Constant) \
+                    and isinstance(node.body[0].value.value, str):
+                docs.add(id(node.body[0].value))
+    hits = []
+    for node in ast.walk(tree):                    # ①
+        if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+            continue
+        if id(node) in docs:
+            continue
+        for v, where in vocab.items():             # ④
+            if v == node.value or (v in node.value and len(v) >= 5) \
+                    or (node.value in v and len(node.value) >= 5):
+                hits.append((node.lineno, node.value[:50], v, where))
+                break
+    return hits
+
+
+# ★ 扫描器自己必须被证明有效 —— 一个会说谎的测试脚手架比没有更危险
+check("扫描器抓得住历史上那处（BOOT_OK）",
+      bool(scan_source('n_boot = out.count("BOOT_OK")', VOCAB)), True)
+check("扫描器不误伤无关字面量",
+      scan_source('x = "构建产物"\ny = "SDK 异常"\nz = "读串口失败"', VOCAB), [])
+check("扫描器忽略 docstring 里的历史引用",
+      scan_source('def f():\n    """历史上这里写死过 BOOT_OK。"""\n    return 1', VOCAB), [])
+check("扫描器忽略 __main__ 演示块",
+      scan_source('if __name__ == "__main__":\n    print("BOOT_OK")', VOCAB), [])
+
+ts4 = []
+for _f in VERDICT_LAYER:
+    _p = ROOT / _f
+    if not _p.exists():
+        continue
+    for ln, lit, v, where in scan_source(io.open(_p, encoding="utf-8").read(), VOCAB):
+        ts4.append(f"{_f}:{ln} {lit!r} ← {v!r}（{where}）")
+for h in ts4:
+    print(f"       ⚠ {h}")
+check("判定层没有档案词汇的字面量", ts4, [])
 
 fakes.done()

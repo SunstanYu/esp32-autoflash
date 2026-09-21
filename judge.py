@@ -414,10 +414,12 @@ def judge_serial(result: dict, fix_round: int,
     if not nums:
         checks["④数值范围"] = False
         return Judgment(Verdict.AUTO_FIX,
-                        "有 STATS 关键字但解析不出数值（输出格式不符合 test_spec 契约）",
+                        "有期望关键字但解析不出数值（输出格式与档案的 stats_re 不符）",
                         checks,
-                        fix_hint="串口里的 STATS 行格式不对，test_spec 要求："
-                                 "STATS n=<整数> avg=<浮点> min=<浮点> max=<浮点>。"
+                        # 不写死 "STATS" —— 那是占位固件的输出格式。
+                        # 直接把档案声明的正则贴给模型，比任何转述都准。
+                        fix_hint=f"串口里的数值行格式与档案声明的不符。档案要求匹配："
+                                 f"{STATS_RE.pattern if STATS_RE else '（未声明）'}\n"
                                  f"当前输出：\n{out[-1500:]}")
 
     bad: list[str] = []
@@ -456,7 +458,7 @@ def judge_serial(result: dict, fix_round: int,
         return Judgment(Verdict.AUTO_FIX,
                         f"{ambiguous} —— 归因不明：可能是代码把数据写坏了，"
                         f"也可能是传感器/接线故障，交由诊断环节判断",
-                        {**checks, "最后一条STATS": last, "样本数": len(nums)},
+                        {**checks, "最后一条数值行": last, "样本数": len(nums)},
                         fix_hint=f"{ambiguous}。\n\n"
                                  f"注意：这【可能不是】代码问题。如果你检查 sketch.ino 后认为"
                                  f"读取逻辑本身没问题（比如 readSample() 正常调用了传感器 API），"
@@ -482,13 +484,13 @@ def judge_serial(result: dict, fix_round: int,
     if bad:
         return Judgment(Verdict.AUTO_FIX,
                         f"数值判定失败：{'；'.join(bad)}",
-                        {**checks, "最后一条STATS": last},
+                        {**checks, "最后一条数值行": last},
                         fix_hint=f"统计输出的数值不对：{'；'.join(bad)}。"
                                  f"请检查 sketch.ino 里的 push()/stats() 逻辑。"
                                  f"串口输出：\n{out[-2000:]}")
 
     return Judgment(Verdict.PASS, "PASS：test_spec 四条件全部满足",
-                    {**checks, "最后一条STATS": last})
+                    {**checks, "最后一条数值行": last})
 
 
 def check_decision_budget(n: int) -> bool:

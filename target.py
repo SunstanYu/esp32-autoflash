@@ -73,6 +73,17 @@ class Target:
     # 注意不能笼统地把「正常类」复位都排除：上电复位重复出现说明
     # 板子在反复掉电，那是故障不是正常。
     sleeps_by_design: bool = False
+
+    # ★ 「怎么读这个工程的串口输出」—— 给模型的阅读提示。
+    #
+    # 2026-09-20 的通用词汇扫描（TS4）抓到：diagnose 的 PROMPT 里写着
+    # 「STATS n=<N> 的 N 是滑动窗口已填充数」，而这是【占位固件】的语义。
+    # 换成别的被测工程之后，每一个诊断节点都会被告知一条
+    # 和它的串口毫无关系的读数规则 —— 这是「写死占位固件」的第八处。
+    #
+    # 判据放 expect_keywords / numeric_checks / fail_markers；
+    # 【怎么读】放这里。两者都跟着档案走。
+    reading_notes: str = ""
     notes: str = ""
 
 
@@ -89,6 +100,10 @@ SELFTEST = Target(
         r"STATS\s+n=(?P<n>\d+)\s+avg=(?P<avg>[-\d.naN]+)\s+"
         r"min=(?P<min>[-\d.naN]+)\s+max=(?P<max>[-\d.naN]+)"),
     numeric_checks={"avg_range": (0.0, 85.0), "window_target": 8, "spread_max": 15.0},
+    reading_notes=(
+        "`STATS n=<N>` 的 N 是滑动窗口已填充数，上限就是窗口大小（8）。"
+        "填满之后 N 一直等于 8 是**正常**的，不是停滞。"
+        "只有 N 长期小于 8 且不增长，才说明采样循环没在推进。"),
     notes="片上温度传感器 + 滑动窗口，不接外设。bug 注入语料就是针对它的。",
 )
 
@@ -157,6 +172,10 @@ STARVED_LOGGER_TASKS = Target(
     boot_window_s=12.0,      # 要等到第一次 supervisor 报（启动后 5s）
     # 这条以前只写在 notes 里 —— 等于没写。现在是可执行判据。
     fail_markers=("task stalled",),
+    reading_notes=(
+        "`[SUPERV] stack_free` 每 5 秒一条，`Soil moisture` / `[BAT]` 每 30 秒一轮。"
+        "某一条长时间不出现 = 对应的任务停了。"
+        "`heap=` 是当前空闲堆，`min=` 是历史最低值 —— 看泄漏要盯 min。"),
     # 台面板上这三样都没接，相关失败日志属预期，不该被当成异常
     expected_absent=("DHT11", "SD", "AS7343"),
     # notes 是自由文本，没有任何代码读它。
