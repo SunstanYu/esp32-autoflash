@@ -82,6 +82,16 @@ def timeline(decisions: list, rounds: list, keep: int = 3) -> str:
 
         fix = r.get("fix") or {}
         edits = fix.get("edits")
+        # ★ 2026-09-21：修复环节【自己的说明】此前一直没渲染。
+        # n_fix 把整个 out 存进 rounds（含「说明」），也传到了这里，
+        # 但这个函数只读 edits —— 于是「上一轮想解决什么」从没到过下一轮眼前。
+        # 哨兵扫（给每个入参一个独特字串，看它到不到得了 prompt）系统性抓到的。
+        #
+        # 为什么值得加：edits 是 old→70 字符→new 的文本片段，
+        # 看得见【改了什么】看不见【想干什么】。而这个函数的判据本来就写着
+        # 「一个新会话要想不重复前人的失败，最少需要知道什么」——
+        # 前一次尝试的【目的】正是避免重复的关键。
+        note = str(fix.get("说明") or "").strip()
         chose_edit = any(d.get("action") == "改代码" for d in acts.get(rn, []))
         if chose_edit or edits:
             if not edits:
@@ -95,6 +105,11 @@ def timeline(decisions: list, rounds: list, keep: int = 3) -> str:
                     out.append(f"         · {_os.path.basename(e.get('file', ''))}: "
                                f"{str(e.get('old', ''))[:70]}  →  "
                                f"{str(e.get('new', ''))[:70]}")
+            # 放在改动【之后】：先看它做了什么，再看它说想做什么。
+            # 0 处改动时这条尤其有用 —— 「说了一大段却一个字没动」
+            # 比单纯一句「0 处」信息量大得多。
+            if note:
+                out.append(f"       它当时的说法：{note[:150]}")
 
         res = []
         if r.get("compile"):
