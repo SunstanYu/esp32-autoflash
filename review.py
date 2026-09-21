@@ -82,7 +82,14 @@ PROMPT = """你在复审一次嵌入式固件的自动化测试。代码判据�
 def _options() -> ClaudeAgentOptions:
     # 只读，而且【连 Read 都不给】—— 复审的判据就是那段串口文本本身。
     # 给它读源码反而会诱导它去讲代码逻辑，而不是盯着观察结果。
-    return ClaudeAgentOptions(cwd=config.PROJECT_ROOT, allowed_tools=[],
+    #
+    # ★ 2026-09-21：tools=[] 才是「一个工具都不给」。
+    # 原来只写 allowed_tools=[]，那是【自动批准清单为空】，
+    # 不等于【没有工具】—— 工具还在，只是每次要走许可流程。
+    # 诊断节点就是栽在这个区别上（见 diagnose._options 的注释）。
+    return ClaudeAgentOptions(cwd=config.PROJECT_ROOT,
+                              tools=[],            # ★ 能力边界在这一行
+                              allowed_tools=[],
                               model=config.AGENT_MODEL)
 
 

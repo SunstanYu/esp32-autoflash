@@ -264,11 +264,31 @@ def _target_dirs() -> list:
 
 
 def _options() -> ClaudeAgentOptions:
+    # ★ 2026-09-21：这里原来【没有 tools=】，只设了 allowed_tools，
+    # 注释还写着「只读工具，无 Edit 可接受」—— 那个前提从来不成立。
+    #
+    # SDK 里这两个参数不是一回事：
+    #   tools=          能力清单。不在里面的工具【模型根本看不到】
+    #   allowed_tools=  自动批准清单。不在里面的工具【没有被移除】，
+    #                   只是要走一遍许可流程
+    #
+    # 而 permission_mode="acceptEdits" 恰好把编辑那一遍许可自动放行了。
+    # 合起来的效果是：诊断节点拿到全套默认工具（含 Edit/Write/Bash），
+    # 而且它的编辑自动获批。
+    #
+    # 实测撞上了：2026-09-21 跑 avgmeter 靶子，诊断节点【自己把源码改了】，
+    # 决策理由里写着「…已改为除以 SCALE」（过去时），
+    # 随后修复节点报告「0 处改动，源码里已经不存在该问题」。
+    #
+    # 为什么测试没抓到：断言查的是 `"Edit" in DIAGNOSE_TOOLS` —— 一个
+    # 【常量列表】。常量是对的，而决定能力的是这里构造出来的 options。
+    # 「断言验的不是真正要保证的那件事」，又一例。
     return ClaudeAgentOptions(
         cwd=config.PROJECT_ROOT,
         add_dirs=_target_dirs(),          # ← 不加这个，换了档案就读不到被测源码
+        tools=list(DIAGNOSE_TOOLS),       # ★ 能力边界在这一行，不在 allowed_tools
         allowed_tools=list(DIAGNOSE_TOOLS),
-        permission_mode="acceptEdits",   # 只读工具，无 Edit 可接受
+        permission_mode="acceptEdits",    # 三个只读工具直接放行，不卡许可
         model=config.AGENT_MODEL,
     )
 

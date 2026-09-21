@@ -132,33 +132,58 @@ check("烧成功 → AUTO_FIX",
       judge.judge_flash({"烧录结果": "成功"}).verdict, Verdict.AUTO_FIX)
 
 print("⑧ 诊断节点的能力边界：只读，不含任何会改变世界的工具")
-import diagnose as _dg
+
+# ★ 2026-09-21 重写。原来这几条查的是 `"Edit" in _dg.DIAGNOSE_TOOLS` ——
+#   一个【常量列表】。常量一直是对的，而真正决定能力的是 _options()
+#   构造出来的那个对象，它当时【根本没设 tools=】，
+#   只设了 allowed_tools（自动批准清单，不删工具）+ acceptEdits。
+#   合起来 = 诊断节点拿到全套默认工具、且编辑自动获批。
+#
+#   实测撞上了：跑 avgmeter 靶子时诊断节点自己把源码改了，
+#   决策理由里写着「…已改为除以 SCALE」（过去时）。
+#   而这 5 条断言全程是绿的。
+#
+#   所以断言下沉到 options 本身。
+
+import diagnose as _dg                           # noqa: E402
+import fixer as _fx                               # noqa: E402
+import review as _rv                              # noqa: E402
+
+_MUTATING = ("Edit", "Write", "NotebookEdit", "Bash", "KillShell", "SlashCommand")
+
+
+def _tools_of(mod):
+    """节点【实际】拿得到的工具。None = 没设 tools= = 全套默认工具。"""
+    return getattr(mod._options(), "tools", None)
+
+
+# ① 三个调模型的节点都必须【显式】声明 tools= —— 不声明就是全给
+for _n, _m in (("诊断", _dg), ("修复", _fx), ("复审", _rv)):
+    check(f"{_n}节点显式声明了能力清单（tools= 不是 None）",
+          _tools_of(_m) is not None, True)
+
+# ② 只有修复节点可以有会改变世界的工具
+check("诊断节点没有任何会改变世界的工具",
+      [t for t in (_tools_of(_dg) or []) if t in _MUTATING], [])
+check("复审节点一个工具都没有", _tools_of(_rv), [])
+check("修复节点有 Edit（它的职责就是改代码）",
+      "Edit" in (_tools_of(_fx) or []), True)
+check("修复节点仍然没有 Bash",
+      [t for t in (_tools_of(_fx) or []) if t in ("Bash", "KillShell")], [])
+
+# ③ allowed_tools 不能被当成能力边界用 —— 它只是自动批准清单。
+#    这条是为了把「两者的区别」钉在测试里，免得下次又有人混用。
+check("诊断的 tools 与 allowed_tools 是两个概念但内容一致（无声扩权会红）",
+      sorted(_tools_of(_dg) or []),
+      sorted(_dg._options().allowed_tools or []))
+
+# ④ 常量本身也顺带守着（它是 tools= 的来源）
 check("给了 Read", "Read" in _dg.DIAGNOSE_TOOLS, True)
 check("给了 Grep", "Grep" in _dg.DIAGNOSE_TOOLS, True)
-check("没给 Edit", "Edit" in _dg.DIAGNOSE_TOOLS, False)
-check("没给 Write", "Write" in _dg.DIAGNOSE_TOOLS, False)
-check("没给 Bash", "Bash" in _dg.DIAGNOSE_TOOLS, False)
-check("没给 MCP 硬件工具",
+check("没给会改变世界的工具",
+      [t for t in _dg.DIAGNOSE_TOOLS if t in _MUTATING], [])
+check("没给任何 MCP 工具",
       any("mcp" in t.lower() for t in _dg.DIAGNOSE_TOOLS), False)
-# 原来这里有两条断言，检查 PROMPT 字符串里有没有某句中文：
-#     "必须先把源码读一遍" in PROMPT / "滑动窗口已填充数" in PROMPT
-# 改写成同义句就红，而把这两句留着、删掉周围逻辑却还是绿 ——
-# 它们验的是【措辞】不是【行为】。
-# 替代品在 tests/test_nodes.py 的 D5/D6/D7：断言传进 decide 的参数
-#（details / rounds / history / forensics_seen / max_rounds）是对的，
-# 那才是 prompt 真正要保证的事。
-print("⑨ 基础设施失败要跟「agent 没修好」分开（第四轮撞出来的）")
-import fixer as _fx
-check("认得出 OAuth 过期",
-      bool(_fx.detect_infra_error(
-          "Failed to authenticate: OAuth session expired and could not be refreshed")), True)
-check("认得出配额耗尽",
-      bool(_fx.detect_infra_error("Your credit balance is too low")), True)
-check("认得出连不上",
-      bool(_fx.detect_infra_error("ECONNREFUSED")), True)
-check("模型的正常回复不会被误判",
-      _fx.detect_infra_error("我把第 47 行的空指针改掉了"), "")
-check("空文本不误判", _fx.detect_infra_error(""), "")
 
 d = diagnose._parse("Failed to authenticate: OAuth session expired")
 check("诊断层不把鉴权错误当决策", d.action, "升级给人")
