@@ -66,11 +66,13 @@ with sealed(docs={"命中数": 0, "摘要": "（文档索引不可用：缺 chun
     out = f.run_node(graph.n_lookup_docs, {"reason": "x"})
     check("L5 索引不可用也照常返回", "不可用" in out["doc_answer"], True)
 
-check("L-edge after_lookup 恒去修复", graph.after_lookup({}), "修复")
-# 钉死当前行为：查完文档一定去修复，即使中途有 infra_error。
-# 这条是否正确值得讨论，但先让它显式化 —— 免得改了没人发现。
-check("L-edge 有 infra_error 时也去修复（当前行为）",
-      graph.after_lookup({"infra_error": "x"}), "修复")
+check("L-edge 查完文档去修复", graph.after_lookup({}), "修复")
+# ★ 2026-09-21 改掉了：原先 infra_error 时也去修复，和 after_fix 不一致。
+#   今天这条分支【不可达】—— docs_rag.lookup 把异常全吞成摘要、从不置
+#   infra_error。留着是因为「不可达」靠的是另一个文件的实现细节，
+#   哪天检索换成要鉴权的远端 embedder，鉴权一过期就会白烧一轮修复。
+check("L-edge infra_error 时去问人（和 after_fix 一致）",
+      graph.after_lookup({"infra_error": "x"}), "问人")
 
 
 # ══════════════════════════════════════════ n_flash（129-140 行原本零断言）
@@ -111,6 +113,24 @@ with sealed(mcp=FakeMCP(flash=[BUDGET_FAIL])) as f:
     check("F4 被拒绝 → ask_human", out["verdict"], "ask_human")
     check("F4 被拒绝也落一条记录", len(out.get("rounds", [])), 1)
     check("F4 路由去问人", graph.after_flash({**out}), "问人")
+    # ★ 拒绝【不】算进 flash_fail。judge_flash 把「拒绝」和「连接类瞬态失败」
+    #   分开是有代价才做成的（c04/r06 那次），这里一刀切加计数等于又抹平了。
+    check("F4 被拒绝不吃掉重试额度", "flash_fail" in out, False)
+    check("F4 记录里的 flash_fail 也不虚增", out["rounds"][0]["flash_fail"], 0)
+
+# ★ 上一条的后果在【下一次】烧录才显形：flash_fail 非零会让 n_flash 调 nudge
+#   物理复位板子。为「预算耗尽」去复位，既没用又会打断正在跑的应用。
+with sealed(mcp=FakeMCP(flash=[BUDGET_FAIL, OK_FLASH])) as f:
+    out = f.run_node(graph.n_flash, {"fix_round": 0})
+    f.run_node(graph.n_flash, {"fix_round": 0, **{k: v for k, v in out.items()
+                                                  if k == "flash_fail"}})
+    check("F4 被拒绝后下一次烧录不戳板子", len(f.nudge_calls), 0)
+
+# 对照：连接类失败后的下一次烧录【应该】戳
+with sealed(mcp=FakeMCP(flash=[CONN_FAIL, OK_FLASH])) as f:
+    out = f.run_node(graph.n_flash, {"fix_round": 0})
+    f.run_node(graph.n_flash, {"fix_round": 0, "flash_fail": out["flash_fail"]})
+    check("F4 对照组：连接类失败后下一次会戳板子", len(f.nudge_calls), 1)
 
 with sealed(mcp=FakeMCP(flash=[OK_FLASH])) as f:
     out = f.run_node(graph.n_flash, {"fix_round": 2})

@@ -141,11 +141,22 @@ async def n_flash(s: S) -> dict:
         # ★ 烧录失败时也要落一条记录。原来只有 n_read_serial 写 rounds，
         # 烧录一失败就跳过读串口，这一轮在评测数据里直接【消失】——
         # 第三轮排查 c04/r06 时就是因为这个，rounds 里全是 None。
-        out["flash_fail"] = fails + 1
+        #
+        # ★ 2026-09-21：但【拒绝】不该算进 flash_fail。
+        # judge_flash 费了老大劲把两类分开（拒绝 vs 连接类瞬态失败），
+        # 这里却一刀切地加计数，等于把区分又抹平了。两处后果：
+        #   · flash_fail 是 MAX_FLASH_RETRY 的计数器 —— 一次预算耗尽
+        #     会吃掉后面真·瞬态失败应得的那次重试
+        #   · 下一次进 n_flash 时 `if fails:` 会调 nudge 复位板子。
+        #     为「预算耗尽」去物理复位板子，既没用又会打断正在跑的应用
+        # 判据用 judge_flash 已经得出的结论，不要在这里重新判一遍。
+        retryable = j.verdict == Verdict.AUTO_FIX
+        if retryable:
+            out["flash_fail"] = fails + 1
         out["rounds"] = [{"round": s.get("fix_round", 0),
                           "compile": (s.get("compile_result") or {}).get("编译结果"),
                           "flash": "失败",
-                          "flash_fail": fails + 1,
+                          "flash_fail": fails + (1 if retryable else 0),
                           "verdict": j.verdict.value,
                           "reason": j.reason,
                           "checks": j.details}]
@@ -644,8 +655,16 @@ def after_fix(s: S) -> str:
 
 
 def after_lookup(s: S) -> str:
-    """查完文档就去修代码（带着检索结果）。"""
-    return "修复"
+    """查完文档就去修代码（带着检索结果）。
+
+    infra_error 的处理和 after_fix 一致 —— 今天 docs_rag.lookup 把所有异常
+    都吞成一句摘要、从不置 infra_error，所以这条分支【现在不可达】。
+    留着是因为「不可达」靠的是另一个文件里的实现细节，没有任何地方保证它：
+    哪天检索换成要鉴权的远端 embedder，鉴权一过期就会在这里
+    白烧一轮修复，并且被记成「agent 没修好」。
+    一行的代价，换掉一个只在换实现时才爆的坑。
+    """
+    return "问人" if s.get("infra_error") else "修复"
 
 
 def build():
@@ -678,7 +697,7 @@ def build():
     # 查板子：只查免费项就直接回诊断；动了破坏性的就先重烧把应用弄回来
     g.add_conditional_edges("取证", after_probe,
                             {"烧录": "烧录", "诊断": "诊断"})
-    g.add_conditional_edges("查文档", after_lookup, {"修复": "修复"})
+    g.add_conditional_edges("查文档", after_lookup, {"修复": "修复", "问人": "等人"})
     g.add_conditional_edges("再采数据", after_serial,
                             {"结束": "结束", "诊断": "诊断", "问人": "等人"})
     g.add_conditional_edges("修复", after_fix,
