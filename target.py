@@ -84,6 +84,12 @@ class Target:
     # 判据放 expect_keywords / numeric_checks / fail_markers；
     # 【怎么读】放这里。两者都跟着档案走。
     reading_notes: str = ""
+
+    # 源工程根目录。sketch_dir 对 PlatformIO 工程是 sync_pio_project()
+    # 生成的【派生物】（/tmp/spdl_build/...），重跑就没；而 README、
+    # soak.yaml 这类意图文件跟着源码走，要用这个路径找。
+    # 空 = 回落到 sketch_dir（Arduino 布局下两者本来就是一个）。
+    source_root: str = ""
     notes: str = ""
 
 
@@ -133,6 +139,7 @@ STARVED_LOGGER = Target(
     numeric_checks={"battery_min": 3000, "battery_max": 7000},
     boot_window_s=3.0,
     sleeps_by_design=True,        # logger 模式醒 20s 睡 10s
+    source_root="/Users/yujincheng/code/Starved_Power_Data_Logger",
     expected_absent=("DHT11", "SD", "AS7343"),
     notes="PlatformIO 工程。logger 模式会进 deep sleep，串口是间歇的；"
           "display 模式常驻但不采样。判定窗口要比占位固件宽。",
@@ -172,6 +179,7 @@ STARVED_LOGGER_TASKS = Target(
     boot_window_s=12.0,      # 要等到第一次 supervisor 报（启动后 5s）
     # 这条以前只写在 notes 里 —— 等于没写。现在是可执行判据。
     fail_markers=("task stalled",),
+    source_root="/Users/yujincheng/code/Starved_Power_Data_Logger",
     reading_notes=(
         "`[SUPERV] stack_free` 每 5 秒一条，`Soil moisture` / `[BAT]` 每 30 秒一轮。"
         "某一条长时间不出现 = 对应的任务停了。"

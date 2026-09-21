@@ -11,3 +11,9 @@ pyserial>=3.5             # embedded-mcp 以子进程方式继承本 venv，
 pypdf>=6.0                # 解析 ESP32-S3 TRM / datasheet
 sentence-transformers>=5  # 本地 embedding，不依赖 API key
 chromadb>=1.5             # 向量库（当前用内存+npy 缓存，保留依赖便于切换）
+
+# soak_spec 读意图文件要用。
+# ★ 它之前【只是 chromadb / huggingface_hub 的传递依赖】——
+# 重建 venv 时它在不在纯属运气。README 里记过同型坑：
+# 漏装 pyserial，表现是「检测不到开发板」，查了很久。
+pyyaml>=6

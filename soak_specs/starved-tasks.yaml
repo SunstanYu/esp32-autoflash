@@ -1,0 +1,105 @@
+# 长时监视的意图 —— 一份【测试任务单】，每次测之前改它。
+#
+# 写在这里 = 会被执行。写在 notes / README 里 = 不会被执行。
+# 所有「跑之前就能算出必然不成立」的东西，soak_spec 会在加载时报错，
+# 而不是让你占着板子跑满一小时才发现。
+schema: 1
+target: starved-tasks
+
+project:
+  path: /Users/yujincheng/code/Starved_Power_Data_Logger
+  build_flags: [FORCE_DISPLAY_MODE]     # 台面没有跳线，用编译开关进常驻模式
+
+run:
+  total: 1h
+  window: 60s          # 实测输出密度 ~1.7KB/min → 60s 约 1.7KB，
+                       # 离服务端 4000 字符的截断线还有一倍余量。
+                       # 取 120s 的话约 3.5KB，贴着线跑，每个窗口都可能丢头部。
+  settle: 20s          # 热身窗：ROM 横幅 + 初始化日志不进稳态判据
+
+intent: |
+  常驻模式下四个任务并行：sensor 每 30s 采一轮（DHT11 时序阻塞 2.5s）、
+  storage 从队列落盘、net 服务 HTTP、supervisor 每 5s 报栈水位。
+  主要想验证长期稳定性：堆不泄漏、没有任务悄悄停掉。
+  台面上没接 DHT11 / SD / AS7343，它们的失败日志属预期。
+
+# 这几条必须隔不了多久就出现一次。停了 = 对应的任务死了。
+# 「某条周期性输出停止出现」是长时测试里最重要、也最没人会预先想到
+# 要检查的一类信号。
+periodic:
+  - name: supervisor 心跳
+    pattern: "[SUPERV] stack_free"
+    sample: "[SUPERV] stack_free sensor=2576 storage=4760 net=6920 superv=2160  heap=182088 min=179252"
+    period: 5s
+    max_gap: 90s
+    why: "supervisor 是唯一会喊 stalled 的那个。它自己停了，四任务就没人看着了"
+
+  - name: 传感器采样
+    match: regex
+    pattern: 'Soil moisture raw value:\s*-?\d+'
+    sample: "Soil moisture raw value: 75"
+    period: 30s
+    max_gap: 150s
+    why: "sensor 最可能被新加的存储递归锁挡住；它安静下来在别的地方看不见"
+
+  - name: 电池采样
+    pattern: "[BAT] RAW="
+    sample: "[BAT] RAW=563 Vbat=1.361 V"
+    period: 30s
+    max_gap: 150s
+    why: "和 sensor 同一条链但不同代码路径。两个一起停 vs 只停一个，指向不同"
+
+trend:
+  - name: 空闲堆
+    pattern: 'heap=(?P<heap>\d+)'
+    sample: "[SUPERV] stack_free sensor=2576 storage=4760 net=6920 superv=2160  heap=182088 min=179252"
+    stat: median
+    max_drop_per_hour: 20000
+    min_net_drop: 8000
+    min_windows: 8
+    floor: 40000
+    why: "四任务 + WiFi AP 常驻。泄漏要跑一小时才显形，而人不会盯着"
+
+  - name: sensor 栈余量
+    pattern: 'sensor=(?P<sensor>\d+)'
+    sample: "[SUPERV] stack_free sensor=2576 storage=4760 net=6920 superv=2160  heap=182088"
+    stat: min
+    max_drop_per_hour: 512
+    min_net_drop: 256
+    min_windows: 8
+    floor: 512
+    why: "实测余量只剩 37%，而最吃栈的那条路径（AS7343 光谱读取）当时根本没跑到"
+
+  - name: 输出行速率
+    source: line_rate      # 全量「行数/秒」，不受 4000 字符截断影响 —— 兜底的那张网
+    stat: value
+    max_drop_per_hour: 40
+    min_net_drop: 30
+    min_windows: 6
+    why: "没被声明成 periodic 的东西悄悄停了，只有总速率会塌"
+
+tolerate:
+  port_absent:
+    enabled: false         # 常驻模式不该睡。logger 模式的任务单里设 true
+    reason: "本档案用 FORCE_DISPLAY_MODE 进常驻模式，不进 deep sleep"
+    max_absent: 45s
+  benign_lines:            # 台面事实：这些属预期，不进「没想到的变化」差分
+    - "[DHT11] Failed to read from DHT11"
+    - "[SD] SD.begin failed."
+    - "[AS7343] begin failed."
+    - "[TASK] storage not ready, record kept in RAM only"
+    - "below sanity floor"
+
+fatal:
+  markers:
+    - "task stalled"
+    - "CORRUPT HEAP"
+    - "assert failed"
+    - "Stack canary watchpoint triggered"
+  reset:
+    max_total: 0           # 稳态阶段一次非正常复位都不该有
+    loop_count: 2
+    ignore_codes: []       # 深睡档案应填 ["DEEPSLEEP_RESET"]
+  silence:
+    min_lines_per_window: 5
+    consecutive: 2
