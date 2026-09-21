@@ -27,6 +27,7 @@ import diagnose
 import fixer
 import graph
 import judge
+import fakes          # 共享桩层（默认拒绝）
 
 fails = []
 def check(name, got, want):
@@ -78,34 +79,42 @@ OK_SERIAL = {"行数": 7, "输出": GOOD_SERIAL, "客观统计": {}}
 EMPTY_SERIAL = {"行数": 0, "输出": "", "客观统计": {}}
 
 
-def run(mcp, *, decisions=None, fix_result=None, max_rounds=3):
-    """把假出口装上去，真的跑一遍图。返回最终 state。"""
-    # ★ 板级恢复也要打桩。不打的话 n_flash 会真的去 shell 出 esptool 戳板子——
-    # 那就既慢（实测占全套测试 94% 的时间）又不再是「无硬件」了。
-    # 这一层的价值恰恰是「不碰硬件也能验路由」，漏掉这个桩等于自毁前提。
-    import recover_board
-    recover_board.nudge = lambda *a, **k: True
-    graph.bind(mcp)
-    graph._log = lambda *a, **k: None      # 闭环日志在测试里只是噪声
-    judge.MAX_FIX_ROUNDS = max_rounds
+def run(mcp, *, decisions=None, fix_result=None, max_rounds=3,
+        forensics=None, ret_sealed=False):
+    """把所有出口焊死，只开这个用例要的那几个，真的跑一遍图。
 
+    ★ 2026-09-20 改造。在此之前这里是手工打 6 个桩，漏了三个，
+    而且【漏了也不会有人知道】：
+
+      · review 没打桩且默认开启 → 四个 PASS 用例各起一次真模型会话
+      · forensics 没打桩 → 走「问人」的五个用例真枚举 USB，
+        每跑一次泄漏 6 个临时目录（机器上已累积 119 个）
+      · ESP32_AUTOFLASH_INTERACTIVE 没设 → 终端手跑会真卡 10 分钟
+      · judge.MAX_FIX_ROUNDS 改了从不还原
+
+    这些都和文件开头宣称的「不要板子、不要鉴权、秒级」直接矛盾。
+    换成 fakes.sealed() 之后，未注入的出口一调用就抛 NotStubbed ——
+    「忘了打桩」从静默跑真东西变成当场红。
+    """
     seq = list(decisions or ["改代码"])
-    async def fake_decide(**kw):
-        act = seq.pop(0) if len(seq) > 1 else seq[0]
-        return diagnose.Decision(act, "（测试桩）")
-    async def fake_fix(hint, memory_block="", log=print):
-        return fix_result if fix_result is not None else \
-            {"edits": [{"file": "sketch.ino", "old": "a", "new": "b"}],
-             "说明": "（测试桩）改了一处", "基础设施失败": ""}
+    fix = fix_result if fix_result is not None else \
+        {"edits": [{"file": "sketch.ino", "old": "a", "new": "b"}],
+         "说明": "（测试桩）改了一处", "基础设施失败": ""}
 
-    real_decide, real_fix = diagnose.decide, fixer.fix
-    diagnose.decide, fixer.fix = fake_decide, fake_fix
-    try:
-        app = graph.build()
-        return asyncio.run(app.ainvoke({"fix_round": 0, "rounds": [], "decisions": []},
-                                       config={"recursion_limit": 60}))
-    finally:
-        diagnose.decide, fixer.fix = real_decide, real_fix
+    class _Seq:
+        def __init__(self, items): self.items = items
+        def __iter__(self): return iter(self.items)
+
+    decisions_seq = [diagnose.Decision(a, "（测试桩）") for a in seq]
+
+    with fakes.sealed(mcp=mcp, decisions=decisions_seq, fixes=[fix],
+                      forensics=forensics if forensics is not None else {},
+                      max_rounds=max_rounds) as f:
+        st = f.run_graph()
+        # ★ 每个用例都顺带审计一遍：有没有从 L2 那层溜出去碰真东西
+        assert not f.escapes(), f"用例碰了真东西：{f.escapes()}"
+        assert not f.leaked_tmp(), f"泄漏临时目录：{f.leaked_tmp()}"
+        return (st, f) if ret_sealed else st
 
 
 print("① 一次过：编译成功 → 烧录成功 → 串口 PASS")
