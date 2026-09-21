@@ -131,6 +131,13 @@ async def run_one(case: BugCase, max_rounds: int, dry: bool) -> dict:
         "疑似删逻辑蒙混": suspicious,
         "diff": diff,
         "rounds": loop_rec.get("rounds", []),
+        # ★ 决策记录进 rec，汇总里才统计得到「动作分布」。
+        # 在此之前 actions_taken 只落在 runs/<id>.json 里，
+        # B6 那条「5 个动作只用过 2 个」是当时手算出来的 ——
+        # 手算的结论不会在下一次评测时自动复查。
+        "actions_taken": loop_rec.get("actions_taken", []),
+        "questions": [d.get("question", "") for d in loop_rec.get("decisions", [])
+                      if d.get("action") == "问人" and d.get("question")],
         "stdout_tail": proc.stdout[-1500:] if proc.stdout else "",
     })
     mark = "✅" if correct else "❌"
@@ -278,6 +285,36 @@ def report(results: list[dict]) -> None:
         print(f"  ⚠️ 疑似删逻辑蒙混  {suspicious} 个")
     if rounds:
         print(f"  平均修复轮次      {sum(rounds)/len(rounds):.1f}")
+    # ── 动作分布：agent 自主性有没有真的用起来 ──────────────
+    #
+    # 「动作空间有七个」是代码事实；「模型真的用过几个」是行为事实。
+    # 两者的差距就是 B6 测出来的那个东西，现在每次评测自动复查一遍。
+    import diagnose as _dg
+    acts = Counter(a for r in done for a in (r.get("actions_taken") or []))
+    if acts:
+        total_acts = sum(acts.values())
+        print(f"\n  动作分布（共 {total_acts} 次决策）：")
+        for a in _dg.ACTIONS:
+            c = acts.get(a, 0)
+            bar = "█" * round(c / total_acts * 30) if c else ""
+            print(f"    {a:6} {c:3}  {c/total_acts*100:4.0f}%  {bar}")
+        never = [a for a in _dg.ACTIONS if not acts.get(a)]
+        if never:
+            print(f"    ⚠️ 从没被选过：{'、'.join(never)}"
+                  f"  —— 要么场景没覆盖到，要么动作描述模型读不懂")
+
+    # ── 「问人」问了什么 ────────────────────────────────────
+    #
+    # 这一项量的是【模型卡在不知道意图上的频率】。
+    # 它和「升级给人」是两回事：后者是判断完了，这里是判断不了。
+    # 问题原文必须打出来 —— 一个高频重复的问题，多半说明
+    # 某份 README / 档案 notes 里缺了一句话，那是可以一劳永逸补上的。
+    qs = [q for r in done for q in (r.get("questions") or [])]
+    if qs:
+        print(f"\n  ★ 模型问人 {len(qs)} 次（缺的是只有人知道的信息）：")
+        for q, c in Counter(qs).most_common(8):
+            print(f"    {'×%d ' % c if c > 1 else '   '}{q[:100]}")
+
     print("\n  按类别：")
     for cat in ("compile", "runtime", "behavior", "hardware"):
         sub = [r for r in done if r["category"] == cat]
