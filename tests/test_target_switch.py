@@ -273,7 +273,7 @@ VOCAB = {v: f"{t.id}.{f}"
 VERDICT_LAYER = ("judge.py", "diagnose.py", "fixer.py", "review.py")
 
 
-def scan_source(src: str, vocab: dict) -> list:
+def scan_source(src: str, vocab: dict, rev_ok=None) -> list:
     """找出源码里等于/包含任何档案词汇的【代码字面量】。
 
     四条实现要点，缺一条就会有假阳性或假阴性：
@@ -285,6 +285,13 @@ def scan_source(src: str, vocab: dict) -> list:
          档案味道，它永远不参与判定
       ④ 两个方向都要 ≥5 字符 —— 否则 "SD"（expected_absent）会打中
          "SDK 异常"，"free" 会打中 "[SUPERV] stack_free"
+
+    rev_ok：反向匹配（代码字面量是词汇的【片段】）的额外过滤器。
+      档案词汇大多本身就短，≥5 字符够用；但任务单词汇是整条标记
+      （"[SUPERV] stack_free"、"[MEM] post-sample"），它的片段里
+      混着一堆普通英文词 —— "sample" 是 yaml 键名、"value" 是内部字段名、
+      "watch" 是判定分级名。第一版没这层过滤，27 条命中一条真的都没有。
+      TS5 传的是「两侧都要像固件标记」。
     """
     tree = ast.parse(src)
     for node in ast.walk(tree):                    # ③
@@ -311,8 +318,9 @@ def scan_source(src: str, vocab: dict) -> list:
         if id(node) in docs:
             continue
         for v, where in vocab.items():             # ④
-            if v == node.value or (v in node.value and len(v) >= 5) \
-                    or (node.value in v and len(node.value) >= 5):
+            rev = (node.value in v and len(node.value) >= 5
+                   and (rev_ok is None or rev_ok(node.value)))
+            if v == node.value or (v in node.value and len(v) >= 5) or rev:
                 hits.append((node.lineno, node.value[:50], v, where))
                 break
     return hits
@@ -338,5 +346,56 @@ for _f in VERDICT_LAYER:
 for h in ts4:
     print(f"       ⚠ {h}")
 check("判定层没有档案词汇的字面量", ts4, [])
+
+
+# ═══════════════════════════════════════════ TS5 · soak 层不许有任务单词汇
+
+print("\nTS5 · soak 层不许出现任何任务单词汇的字面量")
+print("      （和 TS4 同一族。soak 层读的是 soak_specs/*.yaml，")
+print("        写死一条任务单里的串 = 换任务单时那条判据静默失效）")
+
+import soak_spec                                   # noqa: E402
+
+# 词汇表 = 所有任务单声明过的串。
+# ★ 只取【带非字母字符的】标记（"[SUPERV] stack_free"、"heap=(?P<heap>…)"）。
+#   纯英文单词会打中一堆内部名：任务单里的 "Soil moisture raw value" 含 "value"，
+#   "Stack canary watchpoint triggered" 含 "watch"（判定分级名），
+#   "below sanity floor" 含 "floor"（yaml 键名）—— 全是噪声。
+#   第一版扫描就是这么翻车的：27 条命中，一条真的都没有。
+def _markerish(v: str) -> bool:
+    return len(v) >= 6 and any(c in v for c in "[]=<>:\\")
+
+
+SPEC_VOCAB = {}
+for _sf in sorted((ROOT / "soak_specs").glob("*.yaml")):
+    _sp = soak_spec.load(str(_sf))
+    for _v in ({p.pattern for p in _sp.periodic}
+               | {t.pattern for t in _sp.trend if t.source == "body"}
+               | set(_sp.fail_markers) | set(_sp.benign_lines)):
+        if _markerish(_v):
+            SPEC_VOCAB[_v] = _sf.name
+
+SOAK_LAYER = ("soak.py", "soak_judge.py", "soak_report.py",
+              "soak_shape.py", "soak_spec.py")
+
+# 扫描器对这份词汇表也必须被证明有效
+check("TS5 扫描器抓得住写死的任务单标记（整条）",
+      bool(scan_source('hit = "[SUPERV] stack_free" in body',
+                       SPEC_VOCAB, _markerish)), True)
+# ★ 反向那半也要证明有效：代码只写了标记的【前半截】也算写死
+check("TS5 扫描器抓得住写死的标记片段",
+      bool(scan_source('hit = "[SUPERV]" in body', SPEC_VOCAB, _markerish)), True)
+check("TS5 扫描器不误伤内部分级名 / yaml 键名",
+      scan_source('LEVEL = "watch"\nK = "floor"\nS = "sample"\nV = "value"',
+                  SPEC_VOCAB, _markerish), [])
+
+ts5 = []
+for _f in SOAK_LAYER:
+    for ln, lit, v, where in scan_source(
+            io.open(ROOT / _f, encoding="utf-8").read(), SPEC_VOCAB, _markerish):
+        ts5.append(f"{_f}:{ln} {lit!r} ← {v!r}（{where}）")
+for h in ts5:
+    print(f"       ⚠ {h}")
+check("soak 层没有任务单词汇的字面量", ts5, [])
 
 fakes.done()
