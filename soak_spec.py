@@ -192,7 +192,15 @@ def load(path: str) -> Spec:
         where = f"periodic[{i}]（{p.get('name', '未命名')}）"
         _only(p, {"name", "match", "pattern", "sample",
                   "period_s", "period", "max_gap_s", "max_gap", "why"}, where)
-        _need(p, ("name", "pattern", "sample", "why"), where)
+        # period / max_gap 也是必填，但它们有两种写法（period / period_s），
+        # 所以不能直接塞进 _need 的键表 —— 得先归一再查。
+        # 不查的话，下面 parse_duration(None) 报的是「看不懂的时长 None」，
+        # 而真正的毛病是【这个字段压根没写】。
+        # 「每条拒绝都要能照着改」是这一层唯一的规矩，这条不能例外。
+        _need({**p,
+               "period": p.get("period") or p.get("period_s"),
+               "max_gap": p.get("max_gap") or p.get("max_gap_s")},
+              ("name", "pattern", "sample", "period", "max_gap", "why"), where)
         match = p.get("match", "contains")
         if match not in ("contains", "regex"):
             raise SpecError(f"{where}：match 只能是 contains 或 regex")

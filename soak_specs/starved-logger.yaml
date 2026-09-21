@@ -1,0 +1,114 @@
+# logger 模式的长时监视 —— 真实部署形态。
+#
+# 和 starved-tasks.yaml 的区别不是「另一个工程」，是【另一件想验证的事】：
+#   starved-tasks   常驻模式，四任务并行，串口连续 → 查长期稳定性
+#   starved-logger  采一轮睡 10 秒，串口【间歇】   → 查睡醒循环本身不退化
+#
+# ⚠️ 这份任务单的周期阈值是【从固件常量推的，不是实测的】。
+#    第一次跑之前必须先 `--calibrate`（两个窗口，不烧录），
+#    拿真实的醒/睡节奏把 max_gap 收紧。现在这些值故意放宽 ——
+#    宽阈值只漏「变慢一倍」，不漏「彻底不出现了」，而后者才是这类测试的主目标；
+#    窄阈值在没测过的节奏上必然误报，那比漏报更糟：一小时白跑。
+schema: 1
+target: starved
+
+project:
+  path: /Users/yujincheng/code/Starved_Power_Data_Logger
+  # 注意这里【没有】FORCE_DISPLAY_MODE —— 那个宏一开 isDisplayModeRequested()
+  # 就直接 return true，深睡路径根本不执行。
+  # logger 模式靠 GPIO5 拉低，台面上不接跳线即可。
+  build_flags: []
+
+run:
+  total: 30m
+  window: 60s       # SLEEP_DURATION_US = 10s 是常量；一个 60s 窗口
+                    # 应当跨到至少一个完整的「醒一轮 + 睡 10s」周期
+  settle: 30s       # 上电首轮要初始化外设，比稳态那几轮慢
+
+intent: |
+  logger 模式：GPIO5 低 → 采一轮 → 写 SD（每 50 轮落一条）→ 深睡 10 秒 →
+  定时唤醒重新 setup()。每次唤醒都会产生一次 rst:0x5 (DEEPSLEEP_RESET)，
+  这是设计如此，不是故障。
+  想验证的是【睡醒循环本身不退化】：唤醒原因始终是 timer、
+  每轮最低堆不随轮次单调下滑、采样一直在发生。
+  台面上没接 DHT11 / SD / AS7343，它们的失败日志属预期。
+
+# 停了 = 睡醒循环断了。阈值来自固件常量 + 一倍以上余量，待校准收紧。
+periodic:
+  - name: 定时唤醒
+    pattern: "[WAKE] Wakeup caused by timer."
+    sample: "[WAKE] Wakeup caused by timer."
+    period: 45s       # ⚠️ 未实测：10s 睡（SLEEP_DURATION_US 常量）+ 估 35s 醒
+    max_gap: 180s     # = 4 个周期。校准后应收到 2~3 个
+    why: "这一条停了就是没再醒过来 —— 田里的节点变砖，且串口上没有别的迹象"
+
+  - name: 采样水位
+    pattern: "[MEM] post-sample"
+    sample: "[MEM] post-sample heap=182088 min=179252 largest=110592 stack_free=5400"
+    period: 45s       # ⚠️ 未实测，同上
+    max_gap: 180s
+    why: "醒了但没采到这一步 = 卡在外设初始化，和「没醒」是两种故障"
+
+  - name: 进入深睡
+    pattern: "[SLEEP] Entering deep sleep now."
+    sample: "[SLEEP] Entering deep sleep now."
+    period: 45s       # ⚠️ 未实测，同上
+    max_gap: 180s
+    why: "采完了却没睡下去 = 电池会被耗干，是这个项目最贵的一种失败"
+
+# 深睡每轮重置堆，所以「泄漏」在这里不是跨轮累积的。
+# 盯的是 min heap：同一份固件每轮的最低水位应当稳定，
+# 单调下滑说明某一轮的分配路径变了。
+trend:
+  - name: 每轮最低堆
+    pattern: 'post-sample heap=\d+ min=(?P<minheap>\d+)'
+    sample: "[MEM] post-sample heap=182088 min=179252 largest=110592 stack_free=5400"
+    stat: min
+    max_drop_per_hour: 20000
+    min_net_drop: 8000
+    min_windows: 6
+    floor: 40000
+    why: "深睡会重置堆，所以跨轮下滑不可能是普通泄漏，只能是分配路径变了"
+
+  - name: 输出行速率
+    source: line_rate      # 全量统计，不受 4000 字符截断影响 —— 兜底的那张网
+    stat: value
+    max_drop_per_hour: 60
+    min_net_drop: 40
+    min_windows: 6
+    why: "没被声明成 periodic 的东西悄悄停了，只有总速率会塌"
+
+tolerate:
+  port_absent:
+    enabled: true
+    reason: "深睡时 USB 整个消失（不只是 CDC 掉线），这是设计如此"
+    max_absent: 120s        # = 2 个窗口。连续缺席超过它才算「没醒过来」
+    must_return_within_s: 180
+    confirm_reset: true     # 回来之后要能看到 DEEPSLEEP_RESET，
+                            # 否则是掉电/崩溃，不是深睡
+  benign_lines:
+    - "[DHT11] Failed to read from DHT11"
+    - "[SD] SD.begin failed."
+    - "[AS7343] begin failed."
+    - "Storage unavailable. Measurement not recorded."
+    - "below sanity floor"
+
+fatal:
+  markers:
+    - "task stalled"
+    - "Guru Meditation"
+    - "assert failed"
+    - "Stack canary watchpoint triggered"
+  reset:
+    # ★ 这是 logger 与常驻模式最大的判定差异。每次唤醒都有一次 rst:0x5，
+    # 按「复位次数」判必然误报。复位环判据现在按 ROM 复位码【分类】，
+    # DEEPSLEEP_RESET 归 normal 本就不进计数 —— 这里显式再写一遍，
+    # 是让读任务单的人看得见这个决定，而不是靠去读 bootinfo.py 才知道。
+    ignore_codes: ["DEEPSLEEP_RESET"]
+    max_total: 0
+    loop_count: 2
+  silence:
+    # 一行都没有 = 整窗落在睡眠里，或者板子没醒。单窗不判，连续两窗才算：
+    # 60s 窗口理论上不可能整窗落进 10s 睡眠，但窗口与睡眠的相位不受控。
+    min_lines_per_window: 1
+    consecutive: 2

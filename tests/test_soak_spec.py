@@ -64,6 +64,22 @@ check("body 型 trend 都能从 sample 解出数字",
       all(t.values(t.sample) for t in s.trend if t.source == "body"), True)
 check("intent 非空（报告里要引用）", bool(s.intent), True)
 
+# ★ soak_specs/ 下每一份任务单都必须能加载。
+#   任务单是【会被执行的东西】，一份加载不了的任务单等于一次白跑的机会 ——
+#   而它只在你占着板子按下回车那一刻才会告诉你。
+for _f in sorted((ROOT / "soak_specs").glob("*.yaml")):
+    try:
+        _s = soak_spec.load(str(_f))
+        _ok = all(p.hits(p.sample) > 0 for p in _s.periodic) and bool(_s.intent)
+        check(f"任务单 {_f.name} 能加载且每条 periodic 命中自己的 sample", _ok, True)
+    except soak_spec.SpecError as e:
+        check(f"任务单 {_f.name} 能加载", str(e)[:80], "应当能加载")
+
+# 深睡型任务单必须显式忽略 DEEPSLEEP_RESET，否则每次唤醒都记一次复位
+_lg = soak_spec.load(str(ROOT / "soak_specs" / "starved-logger.yaml"))
+check("logger 任务单忽略深睡复位", "DEEPSLEEP_RESET" in _lg.ignore_reset_codes, True)
+check("logger 任务单容忍端口缺席", _lg.tolerate_port_absent, True)
+
 print("\n★ 「跑之前就能算出必然不成立」的，必须在加载时拒绝")
 
 # 服务端会【静默】夹住。写 300 会悄悄变成 120，之后所有窗口数、
@@ -85,6 +101,20 @@ refuses("max_gap < 窗口 + 周期",
 # ★ 跑满也攒不出这么长的静默 = 写在了不会被执行的地方
 refuses("max_gap ≥ 总时长（永远触发不了）",
         lambda t: t.replace("max_gap: 90s", "max_gap: 2h"), "写了等于没写")
+# ★ 漏字段时的报错要说【漏了哪个字段】，不能说「看不懂的时长 None」。
+#   period / max_gap 有两种写法（period / period_s），不能直接进 _need 的键表，
+#   于是一度漏查 —— 报错变成「看不懂的时长 None」，而真正的毛病是压根没写。
+#   「每条拒绝都要能照着改」是这一层唯一的规矩，漏一个字段也不能例外。
+refuses("periodic 漏写 period → 说清是缺字段",
+        lambda t: t.replace("    period: 5s\n    max_gap: 90s\n", "    max_gap: 90s\n"),
+        "缺少必填项")
+refuses("periodic 漏写 max_gap → 说清是缺字段",
+        lambda t: t.replace("    period: 5s\n    max_gap: 90s\n", "    period: 5s\n"),
+        "缺少必填项")
+refuses("报错要点名是 period 那个字段",
+        lambda t: t.replace("    period: 5s\n    max_gap: 90s\n", "    max_gap: 90s\n"),
+        "period")
+
 refuses("trend 样本数要求超过总窗口数",
         lambda t: t.replace("min_windows: 8", "min_windows: 999"), "永远判不了")
 
