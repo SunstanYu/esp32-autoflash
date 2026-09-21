@@ -115,16 +115,18 @@ def render(run, *, md: bool = False) -> str:
             "值得固化的，请写进 soak.yaml 的 periodic 或 fail_markers。")
         add("")
 
-    # ── 四、取证 ──────────────────────────────────────────
+    # ── 四、取证（没有取证时这一节不出现，编号交给下面动态排）──
+    _n = 4
     if md and run.forensics:
-        add("## 四、取证")
+        add(f"## {_n}、取证")
         add("")
         for k, v in run.forensics.items():
             add(f"- **{k}**：{str(v)[:400]}")
         add("")
+        _n += 1
 
     # ── 五、局限 ──────────────────────────────────────────
-    add("## 五、本次观察的局限（读结论前先读这段）" if md else "局限：")
+    add(f"## {_n}、本次观察的局限（读结论前先读这段）" if md else "局限：")
     add("")
     lim = [
         f"**采样不是全程录制。** {run.wall_s/60:.1f} 分钟里实际在听 "

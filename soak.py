@@ -246,11 +246,19 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--intent", required=True, help="soak.yaml 的路径")
     ap.add_argument("--run-id", default=None)
+    ap.add_argument("--minutes", type=float, default=None,
+                    help="覆盖意图文件里的总时长（先跑个短的看看合不合理）")
     ap.add_argument("--calibrate", action="store_true",
                     help="只跑 2 个窗口、不烧录：看截断情况和判据在真实输出下成不成立")
     a = ap.parse_args()
 
     spec = soak_spec.load(a.intent)
+    if a.minutes:
+        # 只覆盖时长，不碰判据 —— 判据的加载时校验已经按原时长过了一遍，
+        # 缩短之后某些「跑满才攒得够」的判据会落在「未能判定」，
+        # 那是诚实的结果，不是失败
+        import dataclasses
+        spec = dataclasses.replace(spec, total_s=a.minutes * 60)
     soak_spec.bind_env(spec)                # 必须在 import judge 之前
     a.run_id = a.run_id or f"{spec.target}-{datetime.now():%Y%m%d-%H%M%S}"
 

@@ -90,6 +90,18 @@ class Target:
     # soak.yaml 这类意图文件跟着源码走，要用这个路径找。
     # 空 = 回落到 sketch_dir（Arduino 布局下两者本来就是一个）。
     source_root: str = ""
+
+    # ★ 承载【意图】的文档，相对 source_root。会被同步进构建目录，
+    # 于是诊断和修复节点都读得到。
+    #
+    # 为什么不是把 source_root 整个加进 add_dirs：那样 fixer 就有权改
+    # 真实仓库了，而它的改动下次 sync 就会被覆盖 —— 一个改了等于没改
+    # 的权限，比没有权限更糟。复制进构建目录则两边都读得到、都改不坏。
+    #
+    # 判据回答「验收标准是什么」，这些文档回答「它本来想做什么」。
+    # 两者冲突时以判据为准，但【冲突本身要报出来】——
+    # 要么文档过期了，要么判据写错了，两种都值得人看一眼。
+    docs: tuple[str, ...] = ()
     notes: str = ""
 
 
@@ -138,6 +150,7 @@ STARVED_LOGGER = Target(
     # 原来写的是 battery_mv_range，而组名是 battery，声明了等于没执行。
     numeric_checks={"battery_min": 3000, "battery_max": 7000},
     boot_window_s=3.0,
+    docs=("README.md",),
     sleeps_by_design=True,        # logger 模式醒 20s 睡 10s
     source_root="/Users/yujincheng/code/Starved_Power_Data_Logger",
     expected_absent=("DHT11", "SD", "AS7343"),
@@ -180,6 +193,7 @@ STARVED_LOGGER_TASKS = Target(
     # 这条以前只写在 notes 里 —— 等于没写。现在是可执行判据。
     fail_markers=("task stalled",),
     source_root="/Users/yujincheng/code/Starved_Power_Data_Logger",
+    docs=("README.md",),
     reading_notes=(
         "`[SUPERV] stack_free` 每 5 秒一条，`Soil moisture` / `[BAT]` 每 30 秒一轮。"
         "某一条长时间不出现 = 对应的任务停了。"
@@ -220,6 +234,20 @@ def sync_pio_project(src_root: str, dest: str) -> str:
     part = os.path.join(src_root, "partitions.csv")
     if os.path.exists(part):
         shutil.copy(part, dest)
+
+    # 把档案声明的意图文档一起带进去（README 之类）。
+    # 不带的话模型只能从代码本身反推「这段代码本来想做什么」——
+    # 而 2026-09-20 的教训是：判据只说了「输出该长什么样」，
+    # 没说「代码该做什么」，模型于是只能去让那几个字符串出现。
+    try:
+        import target as _self
+        for d in _self.current().docs:
+            src_doc = os.path.join(src_root, d)
+            if os.path.exists(src_doc):
+                shutil.copy(src_doc, os.path.join(dest, os.path.basename(d)))
+    except Exception:
+        pass            # 文档带不过去不该让同步失败
+
     return dest
 
 
