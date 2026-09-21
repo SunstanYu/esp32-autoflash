@@ -101,8 +101,28 @@ def nudge(max_attempts: int = 20, quiet: bool = True) -> bool:
     return False
 
 
+def _guard_selftest(who: str) -> None:
+    """★ 只有占位固件档案才有 golden，别的工程调这个会烧错固件。
+
+    recover() 会 `arduino-cli upload ROOT/"sketch"` —— 如果当前被测工程是
+    农业传感器节点，这一下会把占位固件烧到那块板上，而调用方还以为
+    「板子恢复了」。2026-09-20 的写死路径扫描顺出来的缺口。
+
+    注意 nudge() 【不】受此限制：它只用 esptool 复位，不碰任何源码，
+    所以对任何档案都安全 —— 闭环中途用的正是它。
+    """
+    import target
+    tid = target.current().id
+    if tid != "selftest":
+        raise RuntimeError(
+            f"{who}() 只适用于自带占位固件（有 golden 可还原），"
+            f"当前档案是 {tid!r}。闭环中途要让板子恢复可连，请用 nudge()。")
+
+
 def recover(max_attempts: int = 40, quiet: bool = False) -> bool:
-    """高频重试烧回 golden 固件。"""
+    """高频重试烧回 golden 固件。仅限自带占位固件档案，见 _guard_selftest。"""
+    _guard_selftest("recover")
+
     def log(m):
         if not quiet:
             print(m, flush=True)

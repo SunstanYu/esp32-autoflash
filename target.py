@@ -102,7 +102,9 @@ STARVED_LOGGER = Target(
     board="adafruit_feather_esp32s3_nopsram",
     expect_keywords=("[MODE]", "[BAT]"),
     stats_re=re.compile(r"moisture=(?P<moisture>-?\d+).*?battery_mv=(?P<battery>\d+)"),
-    numeric_checks={"battery_mv_range": (3000, 7000)},
+    # 键名必须是「<stats_re 里的组名>_min/_max/_range」——
+    # 原来写的是 battery_mv_range，而组名是 battery，声明了等于没执行。
+    numeric_checks={"battery_min": 3000, "battery_max": 7000},
     boot_window_s=3.0,
     expected_absent=("DHT11", "SD", "AS7343"),
     notes="PlatformIO 工程。logger 模式会进 deep sleep，串口是间歇的；"
@@ -145,8 +147,11 @@ STARVED_LOGGER_TASKS = Target(
     fail_markers=("task stalled",),
     # 台面板上这三样都没接，相关失败日志属预期，不该被当成异常
     expected_absent=("DHT11", "SD", "AS7343"),
-    notes="与 starved-logger 同源，判据换成四任务的存活证据。"
-          "串口里出现 'task stalled' 即判失败。",
+    # notes 是自由文本，没有任何代码读它。
+    # 这里原来写着「串口里出现 'task stalled' 即判失败」—— 想到了、写下来了、
+    # 写在了一个不会被执行的地方，于是它在串口刷了一整屏而判定说 PASS。
+    # 现在那条判据在上面的 fail_markers 里，notes 只留背景说明。
+    notes="与 starved-logger 同源，判据换成四任务的存活证据。",
 )
 
 TARGETS = {t.id: t for t in (SELFTEST, STARVED_LOGGER, STARVED_LOGGER_TASKS)}

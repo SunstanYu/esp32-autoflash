@@ -111,12 +111,21 @@ def resolve(serial_output: str, build_path: str | None = None) -> dict:
             continue
         frames.append({"#": i, "raw": line})
 
-    # 拼成给模型看的文本，突出项目自己的源码（sketch.ino）
+    # 拼成给模型看的文本，突出项目自己的源码。
+    #
+    # ★ 入口文件名从【档案】取，不能写死 "sketch.ino" ——
+    # 那是自带占位固件的名字。换成别的被测工程后，它自己那几帧
+    # 就不会被标星，模型也就丢了「优先看这几帧」这个提示。
+    # 2026-09-20 的写死路径扫描抓到的。
+    import os as _os
+    import target as _target
+    _entry = _os.path.basename(_target.current().sketch_dir.rstrip("/")) + ".ino"
+
     lines = ["Backtrace（已解析为源码位置）:"]
     for f in frames:
-        mark = "  ★ " if "sketch.ino" in f["raw"] else "    "
+        mark = "  ★ " if _entry in f["raw"] else "    "
         lines.append(f"{mark}#{f['#']}  {f['raw']}")
-    if any("sketch.ino" in f["raw"] for f in frames):
+    if any(_entry in f["raw"] for f in frames):
         lines.append("")
         lines.append("★ 标记的是你的代码，优先看这几帧。")
 
