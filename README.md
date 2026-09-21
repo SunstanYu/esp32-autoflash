@@ -496,25 +496,33 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/run_all.py --live
 
 # 单个文件
-.venv/bin/python tests/test_backtrace.py      # 14 条
-.venv/bin/python tests/test_bootinfo.py       # 14 条
-.venv/bin/python tests/test_coredump.py       # 14 条
-.venv/bin/python tests/test_deglue.py         # 5 条
-.venv/bin/python tests/test_graph.py          # 112 条
-.venv/bin/python tests/test_graph_e2e.py      # 30 条
-.venv/bin/python tests/test_graph_paths.py    # 41 条
-.venv/bin/python tests/test_judge.py          # 27 条
-.venv/bin/python tests/test_mcp_contract.py   # 21 条
-.venv/bin/python tests/test_memory.py         # 28 条
-.venv/bin/python tests/test_nodes.py          # 117 条
-.venv/bin/python tests/test_rag.py            # 17 条
-.venv/bin/python tests/test_state_contract.py # 9 条
-.venv/bin/python tests/test_target.py         # 16 条
-.venv/bin/python tests/test_target_criteria.py# 8 条
-.venv/bin/python tests/test_target_switch.py  # 20 条
+.venv/bin/python tests/test_backtrace.py       # 14 条
+.venv/bin/python tests/test_bootinfo.py        # 14 条
+.venv/bin/python tests/test_coredump.py        # 14 条
+.venv/bin/python tests/test_deglue.py          # 5 条
+.venv/bin/python tests/test_eval_report.py     # 24 条
+.venv/bin/python tests/test_graph.py           # 114 条
+.venv/bin/python tests/test_graph_e2e.py       # 30 条
+.venv/bin/python tests/test_graph_paths.py     # 41 条
+.venv/bin/python tests/test_judge.py           # 38 条
+.venv/bin/python tests/test_mcp_contract.py    # 21 条
+.venv/bin/python tests/test_memory.py          # 28 条
+.venv/bin/python tests/test_nodes.py           # 141 条
+.venv/bin/python tests/test_prompt_plumbing.py # 27 条
+.venv/bin/python tests/test_rag.py             # 17 条
+.venv/bin/python tests/test_soak_judge.py      # 44 条
+.venv/bin/python tests/test_soak_loop.py       # 71 条
+.venv/bin/python tests/test_soak_report.py     # 34 条
+.venv/bin/python tests/test_soak_shape.py      # 23 条
+.venv/bin/python tests/test_soak_spec.py       # 37 条
+.venv/bin/python tests/test_state_contract.py  # 9 条
+.venv/bin/python tests/test_target.py          # 16 条
+.venv/bin/python tests/test_target_criteria.py # 10 条
+.venv/bin/python tests/test_target_switch.py   # 48 条
 ```
 
-共 **170 项**，全部秒级。真机评测要十几分钟，不可能每次改动都跑，
+共 **820 条 / 23 个文件**，全部秒级（条数每次提交都在变，以
+`tests/run_all.py` 的输出为准）。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
 | 测什么 | 为什么值得测 |
@@ -528,6 +536,10 @@ R4 把诊断层改成能读源码之后，模型说：
 | 基础设施失败识别 | 四道：SDK 异常 / 结构化字段 / 特征串 / **存活探针** |
 | 检索层 | 目录行识别、关键词子串打分（克 PDF 粘连词） |
 | **端到端路由** | 真的跑 LangGraph，只把 MCP 和模型换成脚本化的假出口 |
+| **状态契约** | AST 扫 graph.py：写进 State 但没在 `S` 里声明的键，langgraph 会**静默丢弃** |
+| **档案可切换** | 同一组用例在两个档案下跑，结果必须**不同**（相同就说明写死了） |
+| **prompt 管道** | 哨兵扫：每个入参给一个独特字串，看它到不到得了模型眼前 |
+| **soak 的判据与报告** | 任务单加载时校验、四种返回形状、局限那一节不能省 |
 
 ---
 

@@ -52,6 +52,16 @@ _documented = {row.split("|")[1].strip().strip("*")
                if row.startswith("|") and row.count("|") >= 3}
 check("每个动作在 README 的动作表里都有一行",
       sorted(a for a in diagnose.ACTIONS if a not in _documented), [])
+
+# ★ 同一族：加了测试文件忘了写进 README。
+#   README 的清单已经过期过一次（说「共 170 项」，实际 820 条、漏了 6 个文件）。
+#   只钉【文件清单】不钉条数 —— 条数每次提交都变，钉它只会制造噪声，
+#   而且会让人养成「随手改数字」的习惯，那比不钉更糟。
+_tests_dir = Path(__file__).resolve().parent
+_actual = sorted(f.name for f in _tests_dir.glob("test_*.py"))
+_listed = [n for n in _actual if f"tests/{n}" in _readme]
+check("README 的测试清单没漏文件",
+      [n for n in _actual if n not in _listed], [])
 check("动作菜单就是这七个", set(diagnose.ACTIONS),
       {"改代码", "再采数据", "查文档", "重烧一次", "查板子", "问人", "升级给人"})
 # ★ 「问人」和「升级给人」必须是两个动作、且落在两个不同节点。
