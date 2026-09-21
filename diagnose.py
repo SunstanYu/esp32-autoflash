@@ -149,6 +149,7 @@ board_identity 已经【替你查好了】，见上面「板子此刻的 USB 身
 ## 阅读提示（来自被测工程的档案）
 
 {reading_notes}
+{docs_block}
 
 ## 板子此刻的 USB 身份（每轮自动查，无需申请）
 
@@ -348,6 +349,7 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
         forensics_seen=fx_seen,
         board_now=_board_now(),
         reading_notes=_target.current().reading_notes or "（这个档案没写阅读提示）",
+        docs_block=_target.docs_block(),
         # 入口文件名从档案取。写死 "sketch/sketch.ino" 是占位固件的名字，
         # 换了被测工程之后会把模型直接引到不存在的文件上 ——
         # 2026-09-20 实测它就是被这么引去查一个根本不存在的 waitForHost()。

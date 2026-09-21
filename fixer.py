@@ -231,7 +231,7 @@ FIXER_PROMPT = """你是 ESP32 固件调试闭环里的【修复环节】。
 - 改完直接停下，不要输出总结报告，不要说"我已经修好了"之类的话。
 - 如果你判断这【不是代码能修的问题】（比如硬件接线、供电），不要乱改代码，
   直接说明理由并停下。
-
+{docs_block}
 {memory_block}
 本轮失败信息：
 {fix_hint}
@@ -309,7 +309,8 @@ async def fix(fix_hint: str, memory_block: str = "", log=print) -> dict:
                 # 换了被测工程之后会把模型引到不存在的文件上。
                 entry=_os.path.join(_t.sketch_dir,
                                     _os.path.basename(_t.sketch_dir.rstrip("/")) + ".ino"),
-                sketch_dir=_t.sketch_dir))
+                sketch_dir=_t.sketch_dir,
+                docs_block=_tgt.docs_block()))
             async for msg in client.receive_response():
                 if isinstance(msg, ResultMessage):
                     result_msg = msg

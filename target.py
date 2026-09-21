@@ -251,6 +251,34 @@ def sync_pio_project(src_root: str, dest: str) -> str:
     return dest
 
 
+def docs_block() -> str:
+    """喂给模型的「这个工程有哪些说明文档，以及它算不算数」。
+
+    ★ 2026-09-21 补。在此之前 docs 字段【只做了一半】：
+    sync_pio_project 把 README 复制进构建目录了，但没有任何一处告诉模型
+    它在那儿 —— 于是模型不会去读，读了也不知道它和判据谁说了算。
+    这是「写进 notes 就生效了」的同一形态：档案里配了，代码没读。
+
+    权威性那两句不是客套。模型手里有两份互相冲突的「应该」时，
+    不说清楚它会自己选一个，而且【不会告诉你它选了哪个】。
+    """
+    t = current()
+    if not t.docs:
+        return ""
+    import os as _os
+    names = "、".join(_os.path.basename(d) for d in t.docs)
+    return (
+        f"\n【被测工程自带的说明文档】\n"
+        f"构建目录下有：{names}。可以读，用来理解这段代码【想做什么】。\n"
+        f"但要分清两者的分工和权威：\n"
+        f"  · 文档描述【意图】—— 作者想让它干什么\n"
+        f"  · 判据描述【验收】—— 这次跑到底算不算过\n"
+        f"**两者冲突时以判据为准**，并且【把冲突本身说出来】：\n"
+        f"要么文档过期了，要么判据写错了，两种都值得人看一眼，\n"
+        f"而你不说的话两种都会一直留着。\n"
+        f"不要为了让文档描述的行为成立去改判据 —— 你也没有权限改。\n")
+
+
 if __name__ == "__main__":
     t = current()
     print(f"当前 target: {t.id} —— {t.display_name}")

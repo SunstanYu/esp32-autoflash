@@ -348,6 +348,121 @@ for h in ts4:
 check("判定层没有档案词汇的字面量", ts4, [])
 
 
+# ═══════════════════════════════════════════ TS6 · docs 必须真的到模型眼前
+
+print("\nTS6 · 档案的 docs 字段不能只做一半")
+print("      （sync 把 README 复制过去了，但没人告诉模型它在 ——")
+print("        「写进 notes 就生效了」的同一形态，那个坑已经踩过一次）")
+
+import diagnose as _dgn                            # noqa: E402
+import fixer as _fx                                # noqa: E402
+
+_SAVE_T = os.environ.get("ESP32_AUTOFLASH_TARGET")
+
+
+def _block_for(tid: str) -> str:
+    os.environ["ESP32_AUTOFLASH_TARGET"] = tid
+    return _t.docs_block()          # current() 每次读环境变量，不缓存
+
+
+_BLK = _block_for("starved-tasks")
+check("TS6 有 docs 的档案给得出非空的块", bool(_BLK.strip()), True)
+check("TS6 块里带上具体文件名", "README.md" in _BLK, True)
+
+# ★ 权威那两句不是客套。模型手里有两份互相冲突的「应该」时，
+#   不说清楚它会自己选一个，而且【不会告诉你它选了哪个】。
+check("TS6 说清了冲突时谁说了算", "以判据为准" in _BLK, True)
+check("TS6 要求把冲突本身报出来", "冲突" in _BLK and "说出来" in _BLK, True)
+check("TS6 挡住「为了迁就文档去改判据」", "改判据" in _BLK, True)
+
+# 没声明 docs 的档案不该凭空多出一段（那会让模型去找不存在的文件）
+check("TS6 没声明 docs 的档案给出空块", _block_for("selftest"), "")
+
+if _SAVE_T:
+    os.environ["ESP32_AUTOFLASH_TARGET"] = _SAVE_T
+else:
+    os.environ.pop("ESP32_AUTOFLASH_TARGET", None)
+
+# ★★ 最关键的一条：渲染【之后】的 prompt 里真的有它。
+#    只断言 "{docs_block}" 在模板里，和 verdict_details 那个 bug 是同一形态 ——
+#    槽位在、值恒空，六条 checks 从没到过模型眼前，308 条断言一条没抓到。
+_rendered_fix = _fx.FIXER_PROMPT.format(
+    entry="x.ino", sketch_dir="/tmp/x", memory_block="", fix_hint="h",
+    docs_block=_BLK)
+check("TS6 fixer 渲染后的 prompt 里有 docs 块", "README.md" in _rendered_fix, True)
+
+_rendered_dg = _dgn.PROMPT.format(
+    fix_round=0, max_rounds=3, reason="r", details="{}", history_block="",
+    fix_hint="h", window=10, actions="a", entry="x.ino",
+    forensics="f", reading_notes="n", board_now="b", forensics_seen="s",
+    docs_block=_BLK)
+check("TS6 diagnose 渲染后的 prompt 里有 docs 块", "README.md" in _rendered_dg, True)
+
+# 两个 prompt 的槽位名必须真的存在 —— 少一个，format 会 KeyError 而不是静默
+check("TS6 两个 prompt 都有槽位",
+      ["{docs_block}" in _fx.FIXER_PROMPT, "{docs_block}" in _dgn.PROMPT],
+      [True, True])
+
+# ★★★ 上面那两条【还是不够】—— 变异测试证明的：
+#     把调用点改成 docs_block=""（槽位原样保留），上面全绿。
+#     因为我自己传了 _BLK 去渲染，验的是【模板】，不是【调用点】。
+#     这正是 verdict_details 那个 bug 的形态：槽位在、值恒空。
+#     所以必须走真实调用路径，把模型实际收到的那段文本抓出来。
+
+
+def _capture_prompt(mod, run):
+    """替掉 ClaudeSDKClient，抓住这个模块真正 query 出去的那段文本。"""
+    seen = []
+
+    class _Cli:
+        def __init__(self, options=None):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def query(self, text):
+            seen.append(text)
+
+        async def receive_response(self):
+            return
+            yield                                  # 空异步生成器
+
+    old = mod.ClaudeSDKClient
+    mod.ClaudeSDKClient = _Cli
+    try:
+        import asyncio
+        asyncio.run(run())
+    except Exception:
+        pass                                       # 抓到 prompt 就够了
+    finally:
+        mod.ClaudeSDKClient = old
+    return seen[0] if seen else ""
+
+
+os.environ["ESP32_AUTOFLASH_TARGET"] = "starved-tasks"
+
+_real_fix = _capture_prompt(_fx, lambda: _fx.fix("H", memory_block="", log=lambda *a: None))
+check("TS6 fixer 真正发出去的 prompt 里有 README.md",
+      "README.md" in _real_fix, True)
+check("TS6 而且带着「以判据为准」", "以判据为准" in _real_fix, True)
+
+_real_dg = _capture_prompt(
+    _dgn, lambda: _dgn.decide(fix_round=0, max_rounds=3, reason="r",
+                              details={}, fix_hint="h", history=[],
+                              log=lambda *a: None))
+check("TS6 diagnose 真正发出去的 prompt 里有 README.md",
+      "README.md" in _real_dg, True)
+
+if _SAVE_T:
+    os.environ["ESP32_AUTOFLASH_TARGET"] = _SAVE_T
+else:
+    os.environ.pop("ESP32_AUTOFLASH_TARGET", None)
+
+
 # ═══════════════════════════════════════════ TS5 · soak 层不许有任务单词汇
 
 print("\nTS5 · soak 层不许出现任何任务单词汇的字面量")
