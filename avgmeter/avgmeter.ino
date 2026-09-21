@@ -1,8 +1,8 @@
 // 温度均值记录器 —— ESP32-S3，不接任何外设。
 //
-// 定点做法：为了不在累加路径上用浮点，读数按【厘度】存成整数
-//   52.31 °C  →  5231
-// 这是嵌入式里很常见的写法（省浮点、省栈、便于定长存储）。
+// 定点做法：为了不在累加路径上用浮点，读数按【毫度】存成整数
+//   25.40 °C  →  25400
+// 毫单位（mV / m°C / mA）在嵌入式里是很常见的约定。
 //
 // 输出契约（判据依赖这几个字段，改动要同步 target.py）：
 //   ONLINE                                              启动完成，恰好一次
@@ -20,13 +20,14 @@ static void waitForHost() {
 // ---- 脚手架结束，以下是被测逻辑 ----
 
 static const uint32_t PERIOD_MS = 1000;
+static const int32_t  SCALE     = 1000;   // 每 °C 多少个整数单位（毫度）
 
-static int16_t  total = 0;      // 厘度累加值
+static int32_t  total = 0;      // 毫度累加值
 static uint16_t count = 0;      // 已采样本数
 
-// 采一个样本，返回厘度。片上温度传感器，不需要外设。
-static int16_t readCenti() {
-  return (int16_t)(temperatureRead() * 100.0f);
+// 采一个样本，返回毫度。片上温度传感器，不需要外设。
+static int32_t readMilli() {
+  return (int32_t)(temperatureRead() * (float)SCALE);
 }
 
 void setup() {
@@ -40,16 +41,16 @@ void setup() {
 }
 
 void loop() {
-  int16_t centi = readCenti();
+  int32_t milli = readMilli();
 
-  total += centi;
+  total += milli;
   count++;
 
   float avg  = (float)total / (float)count / 100.0f;
-  float last = centi / 100.0f;
+  float last = milli / (float)SCALE;
 
-  Serial.printf("SAMPLE n=%u sum=%d avg=%.2f last=%.2f heap=%u\n",
-                count, total, avg, last, (unsigned)ESP.getFreeHeap());
+  Serial.printf("SAMPLE n=%u sum=%ld avg=%.2f last=%.2f heap=%u\n",
+                count, (long)total, avg, last, (unsigned)ESP.getFreeHeap());
 
   delay(PERIOD_MS);
 }

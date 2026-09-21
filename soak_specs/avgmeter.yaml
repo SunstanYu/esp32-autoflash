@@ -15,7 +15,7 @@ project:
 
 run:
   total: 30m
-  window: 45s     # 实测密度约 56 B/行 × 1 行/秒 → 45s 约 2.5KB，
+  window: 45s     # 实测密度约 58 B/行 × 1 行/秒 → 45s 约 2.6KB，
                   # 离服务端 4000 字符的截断线还有 37% 余量。
                   # 取 60s 约 3.4KB，只剩 16%，贴着线跑不值得。
                   # ⚠️ 第一次跑之前请先 --calibrate 用真实输出核一遍。
@@ -23,14 +23,14 @@ run:
 
 intent: |
   片上温度传感器每秒采一次，读数按厘度累加，输出累加值、均值、本次读数和空闲堆。
-  不接任何外设，读数应稳定在 40~60 °C。
+  不接任何外设，实测读数约 25 °C（板子空转时接近室温）。
   想验证的是修完 int16 溢出之后【长期是稳的】：
   采样一直在发生、累加值不再回绕、堆不被吃掉。
 
 periodic:
   - name: 采样心跳
     pattern: "SAMPLE n="
-    sample: "SAMPLE n=42 sum=218400 avg=52.00 last=52.00 heap=298412"
+    sample: "SAMPLE n=42 sum=1066800 avg=25.40 last=25.40 heap=311264"
     period: 1s
     max_gap: 90s
     why: "这一条停了就是采样循环死了 —— 板子还在、串口还在，但没人在采"
@@ -38,7 +38,7 @@ periodic:
 trend:
   - name: 空闲堆
     pattern: 'heap=(?P<heap>\d+)'
-    sample: "SAMPLE n=42 sum=218400 avg=52.00 last=52.00 heap=298412"
+    sample: "SAMPLE n=42 sum=1066800 avg=25.40 last=25.40 heap=311264"
     stat: median
     max_drop_per_hour: 20000
     min_net_drop: 8000
