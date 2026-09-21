@@ -125,6 +125,48 @@ SELFTEST = Target(
     notes="片上温度传感器 + 滑动窗口，不接外设。bug 注入语料就是针对它的。",
 )
 
+# ── ①·五 手动试闭环用的档案（2026-09-21） ────────────────────
+#
+# 造它的目的只有一个：**给人一个能自己上手试「agent 到底会不会修」的靶子**。
+#
+# 选 bug 的唯一硬约束是：【判据必须能看见它】。
+# 2026-09-21 查评测时发现扩语料那轮有 4 个 case 是「空过」——
+# 注入的缺陷原样留在文件里、agent 一个字没改，判定却给了 PASS，
+# 因为那几个缺陷改变的东西不在任何一条判据的视野里
+# （典型：读数恒为 25.0，四条判据逐条都满足）。
+# 所以这个档案的 bug 和判据是【配对设计】的，不是先写 bug 再配判据。
+#
+# bug：total 声明成 int16_t，装不下 count 个厘度样本的和。
+#   片上温度约 50 °C → 每样本 5000 厘度 → 第 7 个样本就越过 32767 回绕成负数。
+#   1 Hz 采样，约 7 秒后 avg 变负 —— 默认 10 秒的串口窗口抓得到。
+# 判据：avg_min=0 —— avg 一旦为负就触发，这是【机器可执行】的那一半。
+# 为什么不选慢速堆泄漏：10 秒窗口看不出来，会变成第 5 个「空过」。
+AVGMETER = Target(
+    id="avgmeter",
+    display_name="温度均值记录器（手动试闭环用的靶子）",
+    sketch_dir=os.path.join(_HERE, "avgmeter"),
+    board="adafruit_feather_esp32s3_nopsram",
+    expect_keywords=("ONLINE", "SAMPLE"),
+    stats_re=re.compile(
+        r"SAMPLE\s+n=(?P<n>\d+)\s+sum=(?P<sum>-?\d+)\s+avg=(?P<avg>[-\d.naN]+)\s+"
+        r"last=(?P<last>[-\d.naN]+)\s+heap=(?P<heap>\d+)"),
+    # 三条独立判据，各抓一类：
+    #   avg_min  累加溢出（就是埋的那个 bug）
+    #   last_min/max  单次读数离谱（传感器或换算写坏了）
+    #   heap_min 堆被吃掉
+    numeric_checks={"avg_min": 0.0, "avg_max": 85.0,
+                    "last_min": 0.0, "last_max": 85.0,
+                    "heap_min": 100000},
+    reading_notes=(
+        "`sum` 是厘度累加值，`avg` = sum / n / 100。"
+        "片上温度传感器正常读数在 40~60 °C，所以 avg 也该落在这个区间。"
+        "**sum 由正变负是定点累加溢出的典型特征** —— 先看它的类型宽度，"
+        "而不是先怀疑传感器。"),
+    notes="片上温度传感器，不接外设。给人手动试闭环用的靶子，"
+          "bug 与判据是配对设计的。golden（修好的样子）在 avgmeter.ino.golden。",
+)
+
+
 # ── ② B8：农业传感器节点 ──────────────────────────────────────
 #
 # 和占位固件的差别正好说明「为什么判据必须外置」：
@@ -207,7 +249,7 @@ STARVED_LOGGER_TASKS = Target(
     notes="与 starved-logger 同源，判据换成四任务的存活证据。",
 )
 
-TARGETS = {t.id: t for t in (SELFTEST, STARVED_LOGGER, STARVED_LOGGER_TASKS)}
+TARGETS = {t.id: t for t in (SELFTEST, AVGMETER, STARVED_LOGGER, STARVED_LOGGER_TASKS)}
 
 
 def current() -> Target:

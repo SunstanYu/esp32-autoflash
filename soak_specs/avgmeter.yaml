@@ -1,0 +1,76 @@
+# avgmeter 的长时监视任务单。
+#
+# 用法上它排在闭环【之后】：
+#   ① 先用 run.py 让 agent 把 int16 溢出那个 bug 修掉（10 秒窗口就能判）
+#   ② 再用它跑 30 分钟，验证「修完之后长期是稳的」
+#
+# 这两件事查的东西不一样，不要混：
+#   闭环判的是「这一瞬间对不对」—— 最后一行的数值在不在范围里
+#   soak 判的是「一直对不对」  —— 有没有谁悄悄停了、有没有缓慢漂移
+schema: 1
+target: avgmeter
+
+project:
+  path: /Users/yujincheng/code/esp32-autoflash/avgmeter
+
+run:
+  total: 30m
+  window: 45s     # 实测密度约 56 B/行 × 1 行/秒 → 45s 约 2.5KB，
+                  # 离服务端 4000 字符的截断线还有 37% 余量。
+                  # 取 60s 约 3.4KB，只剩 16%，贴着线跑不值得。
+                  # ⚠️ 第一次跑之前请先 --calibrate 用真实输出核一遍。
+  settle: 20s     # 上电横幅 + waitForHost 的 3 秒握手，不进稳态判据
+
+intent: |
+  片上温度传感器每秒采一次，读数按厘度累加，输出累加值、均值、本次读数和空闲堆。
+  不接任何外设，读数应稳定在 40~60 °C。
+  想验证的是修完 int16 溢出之后【长期是稳的】：
+  采样一直在发生、累加值不再回绕、堆不被吃掉。
+
+periodic:
+  - name: 采样心跳
+    pattern: "SAMPLE n="
+    sample: "SAMPLE n=42 sum=218400 avg=52.00 last=52.00 heap=298412"
+    period: 1s
+    max_gap: 90s
+    why: "这一条停了就是采样循环死了 —— 板子还在、串口还在，但没人在采"
+
+trend:
+  - name: 空闲堆
+    pattern: 'heap=(?P<heap>\d+)'
+    sample: "SAMPLE n=42 sum=218400 avg=52.00 last=52.00 heap=298412"
+    stat: median
+    max_drop_per_hour: 20000
+    min_net_drop: 8000
+    min_windows: 8
+    floor: 100000
+    why: "Serial.printf 每秒一次。格式化路径上的泄漏只有跑久了才显形，而人不会盯着"
+
+  - name: 输出行速率
+    source: line_rate      # 全量统计，不受 4000 字符截断影响 —— 兜底的那张网
+    stat: value
+    max_drop_per_hour: 40
+    min_net_drop: 20
+    min_windows: 6
+    why: "没被声明成 periodic 的东西悄悄停了，只有总速率会塌"
+
+fatal:
+  markers:
+    - "Guru Meditation"
+    - "assert failed"
+    - "Stack canary watchpoint triggered"
+    - "CORRUPT HEAP"
+  reset:
+    max_total: 0           # 稳态阶段一次非正常复位都不该有
+    loop_count: 2
+    ignore_codes: []       # 这个固件不深睡
+  silence:
+    min_lines_per_window: 5
+    consecutive: 2
+
+tolerate:
+  port_absent:
+    enabled: false         # 不深睡，端口不该消失
+    reason: "常驻采样，不进 deep sleep"
+    max_absent: 90s
+  benign_lines: []         # 不接外设，也没有预期内的失败日志
