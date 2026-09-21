@@ -193,6 +193,46 @@ _f7, _ = sj.judge_run(_absent, SPEC)
 check("常驻档案下端口消失 → 致命",
       [f.kind for f in _f7 if f.kind == "port"], ["port"])
 
+# ★ 两种缺席语义别混：
+#   未声明容忍 → 板子本来就不该消失，【任何】缺席都是故障
+#   声明了容忍 → 深睡是设计的一部分，只有【连续】缺席超阈值才算死了
+import dataclasses                                # noqa: E402
+_TOL = dataclasses.replace(SPEC, tolerate_port_absent=True, max_absent_s=180)
+_one = [healthy(i) for i in range(5)] + [
+    sj.observe({"拒绝原因": "检测不到开发板"}, idx=5, phase="steady",
+               requested_s=60, wall_s=60)] + [healthy(i) for i in range(6, 12)]
+check("容忍档案下单个缺席窗口 → 不致命",
+      [f for f in sj.judge_run(_one, _TOL)[0] if f.kind == "port"], [])
+_many = [healthy(i) for i in range(3)] + [
+    sj.observe({"拒绝原因": "检测不到开发板"}, idx=i, phase="steady",
+               requested_s=60, wall_s=60) for i in (3, 4, 5, 6)]
+check("容忍档案下连续缺席超阈值 → 致命",
+      bool([f for f in sj.judge_run(_many, _TOL)[0] if f.kind == "port"]), True)
+
+# ★ 趋势的时间轴用【计划时长】而不是实测 wall_s：
+# 实测值在假 MCP 下接近 0，x 轴一塌缩，Theil–Sen 的分母变成微秒级，
+# 斜率会炸成 1e16/小时 —— 第一版就是这样，而且它还「通过」了
+_fastclock = [sj.observe(
+    {"输出": healthy(i, heap=182000 - i * 1200).body, "行数": 16,
+     "客观统计": {"复位标记出现次数": 0}},
+    idx=i, phase="steady", requested_s=60, wall_s=0.001) for i in range(14)]
+_ff, _fr = sj.judge_run(_fastclock, SPEC)
+# 断言要看【数值】而不是格式：斜率是用 :.0f 印的，永远不会出现 "e+"，
+# 按字符串判等于没验 —— 变异测试当场抓到了这一点
+import re as _re                                  # noqa: E402
+_heap = [r for r in _fr if r.name == "空闲堆"][0]
+_slope = float(_re.search(r"([-+]?\d+)/小时", _heap.detail).group(1))
+check("实测耗时接近 0 时斜率仍在合理量级（不炸）", abs(_slope) < 1e6, True)
+check("斜率与按计划时长算出来的一致（-1200/窗 × 60 窗/小时）",
+      abs(_slope + 72000) < 1, True)
+
+# ★ line_rate 的分母必须是【实测】秒数（它就是「每秒多少行」），
+# 但窗口太短时这个比值没有意义 —— 0.001s 里 16 行 = 16000 行/秒，
+# 是个纯粹的假数。这种窗口要跳过，结论落在「样本不足」而不是「通过」。
+_rate = [r for r in _fr if r.name == "输出行速率"][0]
+check("超短窗口不进 line_rate（结论是样本不足而不是通过）",
+      _rate.verdict, "undecided")
+
 print("\n★ 纯函数：连调两次结果完全相同")
 _a = sj.judge_run(_leak, SPEC)
 _b = sj.judge_run(_leak, SPEC)

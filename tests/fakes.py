@@ -266,6 +266,29 @@ def sealed(*, mcp=None, decisions=None, fixes=None, forensics=None,
     fake_mcp = mcp if isinstance(mcp, FakeMCP) else (mcp or _DeniedMCP())
     graph.bind(fake_mcp)
 
+    # ★ 2026-09-21 补的 seam。
+    #
+    # graph.bind() 只管 graph._mcp 那条路。soak.py 是【独立入口】，
+    # 它自己 `from mcp_tools import EmbeddedMCP` 建连接 ——
+    # 于是第一版 soak 的循环测试【真的起了 server、真的连了板子、
+    # 真的跑了 9 分钟】，而且因为它「通过」了，差点就这么留下来。
+    #
+    # 这正是 fakes.py 存在的理由（忘了打桩就跑真东西），
+    # 只不过它从一个新入口溜了过去。新增入口 = 新增 seam。
+    import mcp_tools as _mt
+
+    class _FakeConn:
+        def __init__(self, inner):
+            self._inner = inner
+
+        async def __aenter__(self):
+            return self._inner
+
+        async def __aexit__(self, *exc):
+            return False
+
+    patch(_mt, "EmbeddedMCP", lambda *a, **k: _FakeConn(fake_mcp))
+
     model = FakeModel(decisions, fixes)
     patch(diagnose, "decide",
           model.decide if decisions is not None else _adeny("diagnose.decide"))

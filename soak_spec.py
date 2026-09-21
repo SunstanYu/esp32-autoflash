@@ -285,6 +285,19 @@ def load(path: str) -> Spec:
     sil = fatal.get("silence") or {}
     _only(sil, {"min_lines_per_window", "consecutive"}, "fatal.silence")
 
+    max_absent = parse_duration(pa.get("max_absent") or pa.get("max_absent_s", 45),
+                                "tolerate.port_absent.max_absent")
+    # ★ 和「周期比窗口长」同一族：max_absent 比窗口还短的话，
+    # 【单个】缺席窗口就必然触发，等于把容忍度设成了 0 —— 而作者
+    # 以为自己配了容忍。这种「配了等于没配」正是加载时该拦的。
+    # 只有【声明了容忍】时这条才有意义 —— 不容忍的档案下任何缺席都算故障，
+    # max_absent 根本不参与判定
+    if bool(pa.get("enabled")) and max_absent < window_s:
+        raise SpecError(
+            f"tolerate.port_absent.max_absent（{max_absent:g}s）比窗口"
+            f"（{window_s:g}s）还短：单个缺席窗口就会触发，容忍度等于 0。"
+            f"至少设成 {window_s:g}s，想容忍 N 个窗口就设 {window_s:g}×N。")
+
     return Spec(
         target=raw["target"],
         total_s=total_s, window_s=window_s, settle_s=settle_s,
@@ -293,8 +306,7 @@ def load(path: str) -> Spec:
         fail_markers=tuple(fatal.get("markers") or ()),
         ignore_reset_codes=tuple(rst.get("ignore_codes") or ()),
         tolerate_port_absent=bool(pa.get("enabled")),
-        max_absent_s=parse_duration(pa.get("max_absent") or pa.get("max_absent_s", 45),
-                                    "tolerate.port_absent.max_absent"),
+        max_absent_s=max_absent,
         benign_lines=tuple(tol.get("benign_lines") or ()),
         min_lines_per_window=int(sil.get("min_lines_per_window", 0)),
         silence_consecutive=int(sil.get("consecutive", 2)),

@@ -241,9 +241,19 @@ def judge_run(windows: list[Window], spec) -> tuple[list[Finding], list[RuleResu
         pts: list[tuple[float, float]] = []
         elapsed = 0.0
         for w in steady:
-            elapsed += w.listened_s
+            # ★ 时间轴用【计划时长】而不是实测 wall_s。
+            #
+            # 实测值在假 MCP 下接近 0（瞬间返回），x 轴一塌缩，
+            # Theil–Sen 的分母就变成微秒级，斜率炸成 1e16/小时 ——
+            # 第一版就是这样，而且它还「通过」了。
+            #
+            # 计划时长是确定的、与主机快慢无关，也正是「第几分钟」
+            # 这件事在报告里的含义。覆盖率单独报，不混进趋势。
+            elapsed += w.requested_s
             if t.source == "line_rate":
-                if w.shape == "ok" and w.wall_s > 0:
+                # 速率仍然用实测秒数（它是「每秒多少行」的真实分母），
+                # 但窗口太短时这个比值没有意义，跳过。
+                if w.shape == "ok" and w.wall_s >= 1.0:
                     pts.append((elapsed, w.lines / w.wall_s))
                 continue
             if not w.judgable:
@@ -286,28 +296,32 @@ def judge_run(windows: list[Window], spec) -> tuple[list[Finding], list[RuleResu
                 f"最低 {min(v for _, v in pts):.0f} < 下限 {t.floor:g}"))
 
     # ── 端口缺席 ────────────────────────────────────────────
+    #
+    # 两种语义，别混：
+    #   未声明容忍 → 板子本来就不该消失，【任何】缺席都是故障
+    #   声明了容忍 → 深睡是设计的一部分，只有【连续】缺席超过阈值才算死了
     absent_s, streak, worst = 0.0, 0.0, None
+    port_fatal = None
     for w in steady:
         if w.shape in ("absent", "error"):
             streak += w.requested_s
             absent_s += w.requested_s
             if worst is None:
                 worst = w.idx
+            if not spec.tolerate_port_absent:
+                port_fatal = Finding(
+                    "port", "fatal", "端口消失（本档案未声明容忍深睡）",
+                    f"第 {w.idx} 个窗口端口不在（{w.shape}）", worst)
+                break
+            if streak > spec.max_absent_s:
+                port_fatal = Finding(
+                    "port", "fatal", "端口消失超过容忍时长",
+                    f"连续缺席 {streak:.0f}s > {spec.max_absent_s:g}s", worst)
+                break
         else:
-            streak = 0.0
-            worst = None
-        if streak > spec.max_absent_s:
-            lvl = "fatal"
-            why = ("端口消失超过容忍时长" if spec.tolerate_port_absent
-                   else "端口消失（本档案未声明容忍深睡）")
-            findings.append(Finding("port", lvl, why,
-                                    f"连续缺席 {streak:.0f}s > {spec.max_absent_s:g}s", worst))
-            break
-    else:
-        if absent_s and not spec.tolerate_port_absent:
-            findings.append(Finding(
-                "port", "fatal", "端口消失（本档案未声明容忍深睡）",
-                f"累计缺席 {absent_s:.0f}s", worst))
+            streak, worst = 0.0, None
+    if port_fatal:
+        findings.append(port_fatal)
     n_absent = sum(1 for w in steady if w.shape in ("absent", "error"))
     rules.append(RuleResult(
         "端口在位", "fatal" if any(f.kind == "port" for f in findings) else "pass",

@@ -82,7 +82,8 @@ tolerate:
   port_absent:
     enabled: false         # 常驻模式不该睡。logger 模式的任务单里设 true
     reason: "本档案用 FORCE_DISPLAY_MODE 进常驻模式，不进 deep sleep"
-    max_absent: 45s
+    max_absent: 90s       # 必须【连续两个窗口】都缺席才算死了；
+                          # 比窗口还短的话单窗就触发，加载时会被拒
   benign_lines:            # 台面事实：这些属预期，不进「没想到的变化」差分
     - "[DHT11] Failed to read from DHT11"
     - "[SD] SD.begin failed."
