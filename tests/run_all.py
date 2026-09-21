@@ -57,8 +57,29 @@ def run_one(path: pathlib.Path, env: dict) -> tuple[bool, int, float, str]:
     return r.returncode == 0, len(MARK.findall(out)), time.time() - t0, out
 
 
+def _purge_pycache() -> int:
+    """跑之前清掉 __pycache__。
+
+    ★ 2026-09-20 踩的坑：做变异测试时用 `cp` 还原源码，
+    mtime 和文件大小恰好没让 Python 判定字节码失效，于是后续测试跑的
+    还是【变异后的 .pyc】—— 两条本该变红的变异显示「没红」，
+    差点让我以为断言覆盖到了而其实没有。
+
+    一个会说谎的测试脚手架比没有更危险，所以这件事不能靠人记得。
+    """
+    import shutil
+    n = 0
+    for d in ROOT.rglob("__pycache__"):
+        if ".venv" in d.parts:
+            continue
+        shutil.rmtree(d, ignore_errors=True)
+        n += 1
+    return n
+
+
 def main() -> int:
     args = sys.argv[1:]
+    _purged = _purge_pycache()
     want_live = "--live" in args or "--all" in args
     want_unit = "--live" not in args or "--all" in args
 
@@ -75,6 +96,8 @@ def main() -> int:
         print("没有要跑的测试")
         return 1
 
+    if _purged:
+        print(f"（清掉 {_purged} 个 __pycache__，防止陈旧字节码让测试说谎）")
     bad: list = []
     total = 0
     t0 = time.time()
