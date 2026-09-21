@@ -604,6 +604,18 @@ Arduino-ESP32 核心**默认就编译进了 core dump**
 .venv/bin/python soak.py --intent soak_specs/starved-tasks.yaml
 ```
 
+现成的两份任务单：
+
+| 任务单 | 形态 | 查的是 |
+| --- | --- | --- |
+| `starved-tasks.yaml` | 常驻模式，串口连续 | 四任务的长期稳定性：堆不泄漏、没有任务悄悄停掉 |
+| `starved-logger.yaml` | 采一轮睡 10s，串口**间歇** | 睡醒循环本身不退化（⚠️ 周期阈值未实测，**先 `--calibrate`**） |
+
+> **`--calibrate` 不是可选步骤。** 它用真实输出验证判据成不成立，
+> 而判据里最容易写错的两个数（`period` / `max_gap`）只能靠测量。
+> 阈值宽了只漏「变慢一倍」，窄了在没测过的节奏上**必然误报** ——
+> 一小时白跑比漏报更糟。
+
 ### 它解决的问题
 
 闭环那张图每条路径最终都指向「改代码」。但这套工具真正发现 bug 的方式
@@ -631,7 +643,20 @@ soak 瞄准的是**人不会去盯的那类失败**：跑一小时才出现的�
 | `min_windows × window > 总时长` | 同上，时间维度 |
 | pattern 匹配不上自己的 `sample` | `[SUPERV]` 当正则是**字符类**，匹配不到任何东西 |
 | `max_absent < window` | 单个缺席窗口必然触发，容忍度等于 0 |
+| 缺 `period` / `max_gap` | 报错要**点名是哪个字段**，不能只说「看不懂的时长 None」 |
 | 未知键 | 静默忽略会让 typo 变成「没配」而作者以为配了 |
+
+深睡型任务单（`starved-logger.yaml`）多一条关键设置：
+
+```yaml
+fatal:
+  reset:
+    ignore_codes: ["DEEPSLEEP_RESET"]   # 每次唤醒都产生一次 rst:0x5
+```
+
+复位环判据按 **ROM 复位码分类**（`bootinfo.all_resets`），
+`DEEPSLEEP_RESET` 本就归 `normal` 不进计数 —— 任务单里显式再写一遍，
+是让读的人看得见这个决定，而不是靠去读 `bootinfo.py` 才知道。
 
 每条规则强制写 `sample` 和 `why`：`sample` 让「匹配得上吗」在加载时可验，
 `why` 逼作者写下理由，于是意图文件本身就是文档，报告里直接引用。
