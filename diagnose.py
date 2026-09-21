@@ -221,9 +221,29 @@ def _board_now() -> str:
         return f"（查询失败：{type(e).__name__}）"
 
 
+def _target_dirs() -> list:
+    """把【被测工程目录】加进模型可达范围。
+
+    ★ 2026-09-20 发现的第六处「档案换了，这里没跟着换」。
+    cwd 是 PROJECT_ROOT，而被测工程在档案指定的 sketch_dir ——
+    换成占位固件以外的工程后，模型的 Read/Grep/Glob 全部落在
+    autoflash 自己的目录里，【根本读不到要诊断/要修的那份源码】。
+
+    表现有多隐蔽：诊断节点会去读 autoflash 自带的 sketch.ino，
+    然后一本正经地分析一个和现象毫无关系的程序；
+    修复节点则是想改也够不着文件，表现为「0 处改动」——
+    而这很容易被误读成「模型判断这不是代码问题」。
+    """
+    import os as _os
+    import target as _target
+    d = _target.current().sketch_dir
+    return [d] if d and _os.path.isdir(d) and not d.startswith(config.PROJECT_ROOT) else []
+
+
 def _options() -> ClaudeAgentOptions:
     return ClaudeAgentOptions(
         cwd=config.PROJECT_ROOT,
+        add_dirs=_target_dirs(),          # ← 不加这个，换了档案就读不到被测源码
         allowed_tools=list(DIAGNOSE_TOOLS),
         permission_mode="acceptEdits",   # 只读工具，无 Edit 可接受
         model=config.AGENT_MODEL,

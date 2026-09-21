@@ -82,6 +82,22 @@ def _child(tid: str) -> int:
         facts["verdict_with_marker"] = judge.judge_serial(
             {"输出": bad, "客观统计": {}, "行数": 3}, 0).verdict.value
 
+    # ★ 被测源码必须在模型可达范围内。
+    # 2026-09-20 发现：cwd 是 PROJECT_ROOT、add_dirs 是空，
+    # 换了档案后诊断/修复节点【根本读不到要诊断的那份源码】——
+    # 诊断会去分析 autoflash 自带的占位固件，修复则表现为「0 处改动」，
+    # 而后者极容易被误读成「模型判断这不是代码问题」。
+    import fixer
+    import os as _os
+
+    def _reach(opts):
+        dirs = [config.PROJECT_ROOT] + list(opts.add_dirs or [])
+        return any(_os.path.abspath(t.sketch_dir).startswith(_os.path.abspath(d))
+                   for d in dirs)
+
+    facts["diagnose_reaches_src"] = _reach(diagnose._options())
+    facts["fixer_reaches_src"] = _reach(fixer._options())
+
     import json
     print("__FACTS__" + json.dumps(facts, ensure_ascii=False))
     return 0
@@ -212,6 +228,11 @@ check("starved-tasks 的样本在 starved-tasks 下通过",
       B.get("verdict_on_starved-tasks"), "pass")
 check("starved-tasks 的样本在 selftest 下【不】通过",
       A.get("verdict_on_starved-tasks") != "pass", True)
+
+print("\nTD6 ★ 被测源码在模型可达范围内（换了档案也要够得着）")
+for tid, f in FACTS.items():
+    check(f"{tid}: 诊断节点读得到被测源码", f.get("diagnose_reaches_src"), True)
+    check(f"{tid}: 修复节点读得到被测源码", f.get("fixer_reaches_src"), True)
 
 print("\nTD5 fail_markers 各自独立生效")
 check("starved-tasks 有 fail_markers", bool(B.get("fail_markers")), True)

@@ -250,9 +250,29 @@ async def _guard_protected(input_data, tool_use_id, context):
         "hookEventName": "PreToolUse", "permissionDecision": "allow"}}
 
 
+def _target_dirs() -> list:
+    """把【被测工程目录】加进模型可达范围。
+
+    ★ 2026-09-20 发现的第六处「档案换了，这里没跟着换」。
+    cwd 是 PROJECT_ROOT，而被测工程在档案指定的 sketch_dir ——
+    换成占位固件以外的工程后，模型的 Read/Grep/Glob 全部落在
+    autoflash 自己的目录里，【根本读不到要诊断/要修的那份源码】。
+
+    表现有多隐蔽：诊断节点会去读 autoflash 自带的 sketch.ino，
+    然后一本正经地分析一个和现象毫无关系的程序；
+    修复节点则是想改也够不着文件，表现为「0 处改动」——
+    而这很容易被误读成「模型判断这不是代码问题」。
+    """
+    import os as _os
+    import target as _target
+    d = _target.current().sketch_dir
+    return [d] if d and _os.path.isdir(d) and not d.startswith(config.PROJECT_ROOT) else []
+
+
 def _options() -> ClaudeAgentOptions:
     from claude_agent_sdk import HookMatcher
     return ClaudeAgentOptions(
+        add_dirs=_target_dirs(),  # 换了档案要够得着被测源码
         cwd=config.PROJECT_ROOT,
         # ★ 能力清单：没有 Bash、没有 MCP 工具。模型只能读和改文件。
         tools=["Read", "Edit", "Glob", "Grep"],
