@@ -123,6 +123,45 @@ check("fix：失败线索到得了模型眼前", "HINT_SENT" in FX, True)
 check("fix：工作记忆到得了模型眼前", "MEM_SENT" in FX, True)
 
 
+# ═════════════════════════════════════════════ review.review
+
+print("\nreview.review —— PASS 复审也是调模型的节点，同样要扫")
+
+import os                                          # noqa: E402
+
+import review as _rv                               # noqa: E402
+import target as _tgt                              # noqa: E402
+
+_SAVE = os.environ.get("ESP32_AUTOFLASH_TARGET")
+os.environ["ESP32_AUTOFLASH_TARGET"] = "starved-tasks"
+
+RV = capture(_rv, lambda: _rv.review("SERIAL_SENT\n第二行", {"CKEY_SENT": "CVAL_SENT"},
+                                     log=quiet))
+check("抓到了 prompt", len(RV) > 200, True)
+check("review：串口原文到得了模型眼前", "SERIAL_SENT" in RV, True)
+check("review：判据的键到得了模型眼前", "CKEY_SENT" in RV, True)
+check("review：判据的值到得了模型眼前", "CVAL_SENT" in RV, True)
+
+# ★ 档案声明的硬件在不在场，必须进 prompt。
+#   复审最容易误报的就是「DHT11 读失败」这类 —— 台面上根本没接那个传感器，
+#   不告诉它的话它会把预期内的缺席报成问题。
+_t = _tgt.current()
+check("review：档案声明的「在场硬件」进了 prompt",
+      all(h in RV for h in _t.hardware_present), True)
+check("review：档案声明的「预期缺席」进了 prompt",
+      all(h in RV for h in _t.expected_absent), True)
+check("review：档案的显示名进了 prompt", _t.display_name in RV, True)
+
+# 空串口不该白起一次模型会话（复审只在 PASS 时跑，空串口根本判不了 PASS）
+check("review：空串口直接返回，不调模型",
+      capture(_rv, lambda: _rv.review("   ", {}, log=quiet)), "")
+
+if _SAVE:
+    os.environ["ESP32_AUTOFLASH_TARGET"] = _SAVE
+else:
+    os.environ.pop("ESP32_AUTOFLASH_TARGET", None)
+
+
 # ═════════════════════════════════════════════ 哨兵扫自己要有效
 
 print("\n★ 哨兵扫自己必须被证明有效（会说谎的脚手架比没有更危险）")
