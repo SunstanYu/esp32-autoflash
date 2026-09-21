@@ -279,4 +279,238 @@ with sealed() as f:
     check("N8 infra 优先于 ask_human（分支顺序）", out["outcome"], "INFRA_ERROR")
 
 
+# ══════════════════════════════════════════ n_status / n_compile
+
+print("\nn_status")
+
+with sealed(mcp=FakeMCP(status=[{"烧录预算": "0/5", "串口占用": "空闲",
+                                 "检测到的板子": "x 239A:8113"}])) as f:
+    out = f.run_node(graph.n_status, {})
+    check("ST1 键集", set(out), {"status"})
+    check("ST1 原样透传", out["status"]["烧录预算"], "0/5")
+
+# ★ 钉死「MCP 掉线时异常向上抛」这个行为。
+#   它不该被吞成某个 outcome —— 基础设施坏了和被测对象坏了必须分开。
+with sealed(mcp=FakeMCP(status=[ConnectionError("server gone")])) as f:
+    try:
+        f.run_node(graph.n_status, {})
+        check("ST3 MCP 掉线时异常向上抛", "没抛", "抛了")
+    except ConnectionError:
+        check("ST3 MCP 掉线时异常向上抛", "抛了", "抛了")
+
+
+print("\nn_compile")
+
+with sealed(mcp=FakeMCP(compile=[OK_COMPILE])) as f:
+    out = f.run_node(graph.n_compile, {"fix_round": 0})
+    check("C1 键集", set(out),
+          {"compile_result", "verdict", "reason", "fix_hint", "human_todo"})
+    check("C1 成功 → auto_fix", out["verdict"], "auto_fix")
+    check("C1 路由去烧录", graph.after_compile({**out, "fix_round": 0}), "烧录")
+    check("C4 构建产物原样透传（下游 n_probe / backtrace 要用）",
+          out["compile_result"]["构建产物"], "/tmp/build-x")
+
+with sealed(mcp=FakeMCP(compile=[BAD_COMPILE])) as f:
+    out = f.run_node(graph.n_compile, {"fix_round": 0})
+    check("C2 失败时 fix_hint 带编译器原文",
+          "was not declared" in out["fix_hint"], True)
+    check("C2 路由去诊断", graph.after_compile({**out, "fix_round": 0}), "诊断")
+    check("C2 到轮次上限时改去问人",
+          graph.after_compile({**out, "fix_round": judge.MAX_FIX_ROUNDS}), "问人")
+
+
+# ══════════════════════════════════════════ n_read_serial
+
+print("\nn_read_serial —— 判据分层 / review 边界 / 参数透传")
+
+GOOD = "BOOT_OK\n" + "\n".join(["STATS n=8 avg=30.60 min=29.80 max=32.40"] * 6)
+OK_SERIAL = {"行数": 7, "输出": GOOD, "客观统计": {}}
+
+with sealed(mcp=FakeMCP(serial=[OK_SERIAL], status=[{}])) as f:
+    out = f.run_node(graph.n_read_serial, {"fix_round": 0})
+    check("R1 PASS", out["verdict"], "pass")
+    check("R1 键集", set(out),
+          {"serial_result", "verdict", "reason", "fix_hint",
+           "verdict_details", "rounds", "human_todo", "review"})
+    r = out["rounds"][0]
+    check("R1 记录键集", set(r),
+          {"round", "compile", "flash", "serial_lines", "serial",
+           "serial_truncated", "verdict", "reason", "checks", "review"})
+    # ★ 原始串口必须留档 —— 判错了要能复查，而重跑一次要重新烧录
+    check("R1 原始串口留档了", r["serial"], GOOD)
+    check("R1 没被截断", r["serial_truncated"], False)
+
+BIG = "x" * 250_000
+with sealed(mcp=FakeMCP(serial=[{"行数": 1, "输出": BIG, "客观统计": {}}],
+                        status=[{}])) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    r = out["rounds"][0]
+    check("R2 超长只留 200KB", len(r["serial"]), 200_000)
+    check("R2 标注了截断", r["serial_truncated"], True)
+
+# ★ 串口空时回头再查一次 status —— 开头那次是烧录【之前】的，
+#   回答不了「应用跑起来没有」
+with sealed(mcp=FakeMCP(serial=[{"行数": 0, "输出": "", "客观统计": {}}],
+                        status=[{"检测到的板子": "/dev/x | Adafruit | 239A:8113"}])) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    check("R3 串口空时回查 status", f.mcp.calls.count("status"), 1)
+    check("R3 板子已换应用 VID → 当代码问题修", out["verdict"], "auto_fix")
+
+with sealed(mcp=FakeMCP(serial=[{"行数": 0, "输出": "", "客观统计": {}}],
+                        status=[{"检测到的板子":
+                                 "/dev/x | Espressif | USB JTAG_serial | 303A:1001"}])) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    check("R3 板子仍 ROM VID → 问人而不是改代码", out["verdict"], "ask_human")
+    check("R3 待办是具体动作", "RESET" in out["human_todo"]["动作"], True)
+
+with sealed(mcp=FakeMCP(serial=[{"行数": 0, "输出": "", "客观统计": {}}],
+                        status=[RuntimeError("status 挂了")])) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    check("R4 回查 status 失败不影响判定", out["verdict"], "auto_fix")
+
+# ★ serial_duration 透传。这个键此前【全仓库没人写】，
+#   「再采数据可以调长采集时间」从来没接通过
+with sealed(mcp=FakeMCP(serial=[OK_SERIAL], status=[{}])) as f:
+    f.run_node(graph.n_read_serial, {"serial_duration": 30})
+    check("R5 采集时长透传给 MCP", f.mcp.args("read_serial")[-1]["duration"], 30)
+with sealed(mcp=FakeMCP(serial=[OK_SERIAL], status=[{}])) as f:
+    f.run_node(graph.n_read_serial, {})
+    check("R5 没设时用默认 10s", f.mcp.args("read_serial")[-1]["duration"], 10)
+
+with sealed(mcp=FakeMCP(serial=[OK_SERIAL], status=[{}]),
+            find_elf=lambda *a, **k: (_ for _ in ()).throw(OSError("no elf"))) as f:
+    out = f.run_node(graph.n_read_serial, {"compile_result": OK_COMPILE})
+    check("R6 elf 解析失败被吞掉，不影响判定", out["verdict"], "pass")
+
+# review 的四条边界
+with sealed(mcp=FakeMCP(serial=[OK_SERIAL], status=[{}]), review_enabled=False) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    check("R8 review 关闭时不调", out["review"], {})
+    check("R8 记录里 review 为 None", out["rounds"][0]["review"], None)
+
+with sealed(mcp=FakeMCP(serial=[OK_SERIAL], status=[{}]),
+            review_enabled=True, review={"同意": False, "问题": ["有个告警很可疑"]}) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    # ★ 复审【不改判定】—— 评测那 30 条用例的修复率必须可复现
+    check("R10 复审不同意也不改 verdict", out["verdict"], "pass")
+    check("R10 异议进 state", out["review"]["同意"], False)
+    check("R10 异议进记录", out["rounds"][0]["review"]["问题"], ["有个告警很可疑"])
+
+BAD = {"行数": 2, "输出": "noise\nnoise", "客观统计": {}}
+with sealed(mcp=FakeMCP(serial=[BAD], status=[{}]),
+            review_enabled=True, review={"同意": True}) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    check("R11 非 PASS 时不做复审（省一次模型调用）", out["review"], {})
+
+with sealed(mcp=FakeMCP(serial=[{"拒绝原因": "端口被占用"}], status=[{}])) as f:
+    out = f.run_node(graph.n_read_serial, {})
+    check("R13 读串口被拒 → 问人", out["verdict"], "ask_human")
+    check("R13 待办指向占用串口的程序",
+          "占着串口" in out["human_todo"]["动作"], True)
+
+# ★ R14：reenumerates_after_flash 此前【三个档案都没有这个属性】，
+#   getattr(..., True) 永远返回默认值，那道保险根本没接上
+import target as _tgt                              # noqa: E402
+check("R14 档案上真的有 reenumerates_after_flash",
+      all(hasattr(t, "reenumerates_after_flash") for t in _tgt.TARGETS.values()),
+      True)
+
+
+# ══════════════════════════════════════════ n_diagnose
+
+print("\nn_diagnose")
+
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "因为 X")]) as f:
+    out = f.run_node(graph.n_diagnose, {"fix_round": 1, "decisions": []})
+    check("D1 键集", set(out), {"action", "action_why", "action_note", "decisions"})
+    check("D1 决策记录键集", set(out["decisions"][0]),
+          {"round", "action", "why", "reason_seen", "forensics"})
+
+with sealed(mcp=FakeMCP(),
+            decisions=[diagnose.Decision("查板子", "x",
+                                         forensics=["otadata", "otadata", "verify_image"])]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    check("D2 取证申请去重且保序",
+          out["forensics_request"], ["otadata", "verify_image"])
+
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "x")]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    # ★ 不申请时不能写这个键 —— 写了会把上一轮没消费完的申请清空
+    check("D3 不申请时不写 forensics_request", "forensics_request" in out, False)
+
+with sealed(mcp=FakeMCP(),
+            decisions=[diagnose.Decision("升级给人", "x", infra_error="OAuth 过期")]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    check("D4 infra → ask_human", out["verdict"], "ask_human")
+    check("D4 reason 点明是基础设施", out["reason"].startswith("基础设施失败"), True)
+
+# ★ D5：details 是否真的传到了模型手里（verdict_details 那个 bug 的单节点定位器）
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "x")]) as f:
+    f.run_node(graph.n_diagnose,
+               {"decisions": [], "verdict_details": {"①非空": True}})
+    check("D5 details 传给了 decide",
+          f.model.decide_kwargs[-1]["details"], {"①非空": True})
+
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "x")],
+            max_rounds=7) as f:
+    f.run_node(graph.n_diagnose, {"decisions": []})
+    check("D7 上限来自 judge 而不是硬编码",
+          f.model.decide_kwargs[-1]["max_rounds"], 7)
+
+# ★ 「再采数据」要真的把采集时长调长 —— 模型选它的理由通常正是「输出可能被截断」
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("再采数据", "输出可能被截断")]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    check("D9 选再采数据时把时长翻倍", out["serial_duration"], 20)
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("再采数据", "x")]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": [], "serial_duration": 40})
+    check("D9 翻倍有上限 60s", out["serial_duration"], 60)
+with sealed(mcp=FakeMCP(), decisions=[diagnose.Decision("改代码", "x")]) as f:
+    out = f.run_node(graph.n_diagnose, {"decisions": []})
+    check("D9 其它动作不动时长", "serial_duration" in out, False)
+
+
+# ══════════════════════════════════════════ n_fix
+
+print("\nn_fix")
+
+FIX_OK = {"edits": [{"file": "x.ino", "old": "a", "new": "b"}],
+          "说明": "（桩）", "基础设施失败": ""}
+
+with sealed(mcp=FakeMCP(), fixes=[FIX_OK]) as f:
+    out = f.run_node(graph.n_fix, {"fix_round": 1, "fix_hint": "H"})
+    check("X1 键集", set(out), {"fix_round", "rounds"})
+    check("X1 轮次 +1", out["fix_round"], 2)
+    check("X1 记录的 round 是【改之前】的轮号", out["rounds"][0]["round"], 1)
+
+with sealed(mcp=FakeMCP(), fixes=[FIX_OK]) as f:
+    f.run_node(graph.n_fix, {"fix_hint": "H", "doc_answer": "摘要正文",
+                             "action_note": "补充说明"})
+    hint = f.model.fix_kwargs[-1]["hint"]
+    check("X2 doc_answer 拼进 hint", "摘要正文" in hint, True)
+    check("X3 action_note 拼进 hint", "补充说明" in hint, True)
+
+# ★ fixer 原先只收到一个 hint 字符串，是整个闭环里记忆最少的节点，
+#   而它偏偏是唯一会改源码的那个
+with sealed(mcp=FakeMCP(), fixes=[FIX_OK]) as f:
+    f.run_node(graph.n_fix, {
+        "fix_round": 1, "fix_hint": "H",
+        "rounds": [{"round": 0, "fix": {"edits": [
+            {"file": "/x/a.ino", "old": "old_code", "new": "new_code"}]}}],
+        "decisions": [{"round": 0, "action": "改代码", "why": "试试"}]})
+    mb = f.model.fix_kwargs[-1]["memory_block"]
+    check("X4 工作记忆非空", bool(mb), True)
+    check("X4 记忆里有上轮实际改动", "new_code" in mb, True)
+
+with sealed(mcp=FakeMCP(), fixes=[{"edits": [], "说明": "", "基础设施失败": ""}]) as f:
+    out = f.run_node(graph.n_fix, {"fix_round": 0})
+    check("X5 0 处改动也记一条", out["rounds"][0]["fix"]["edits"], [])
+    check("X5 轮次照样 +1", out["fix_round"], 1)
+
+with sealed(mcp=FakeMCP(),
+            fixes=[{"edits": [], "说明": "", "基础设施失败": "配额耗尽"}]) as f:
+    out = f.run_node(graph.n_fix, {"fix_round": 0})
+    check("X6 infra → ask_human", out["verdict"], "ask_human")
+    check("X6 路由去问人", graph.after_fix(out), "问人")
+
+
 fakes.done()
