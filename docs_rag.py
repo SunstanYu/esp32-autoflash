@@ -26,10 +26,41 @@ ROOT = Path(__file__).resolve().parent
 DOCS_DIR = Path(os.environ.get("ESP_DOCS_DIR",
                                Path.home() / "code" / "esp-docs-rag" / "docs"))
 CACHE = ROOT / "docs_cache"
-INDEX_JSON = CACHE / "chunks.json"
+
+
+def _index_json():
+    return CACHE / f"chunks-{_tag()}.json"
+
+
+def _vecs_npy():
+    return CACHE / f"vecs-{_tag()}.npy"
+
+
+def _tag() -> str:
+    """配置指纹。索引和向量的文件名都带上它。
+
+    ★ 原来固定叫 chunks.json / vecs.npy，于是换了块大小或模型之后，
+    代码会【直接读旧文件】—— 块和向量对不上，检索结果全乱，而且不报错。
+    把配置写进文件名，物理上不可能读错。
+    """
+    name = EMBED_MODEL.rsplit("/", 1)[-1]
+    return f"{name}-{MAX_CHARS}"
 
 _SECTION = re.compile(r"^\d+\.\d+(?:\.\d+)*\s", re.MULTILINE)
-MAX_CHARS = 1500
+# ★ 这两个【不是独立参数】，它们被 embedding 模型的 max_seq_length 绑在一起。
+#
+# 2026-10-02 查出来的：all-MiniLM-L6-v2 的上限是 256 token，而块中位 349 token
+# —— 抽样 400 块，66% 被截断。含目标串的块里有的目标在第 393 token，
+# **向量检索从来没"看见"过那段文字**。MAX_CHARS=1500 当初是凭感觉拍的。
+#
+# 正确定法是从模型规格倒推：MAX_CHARS ≈ max_seq_length / 0.23 (token/字符)
+#   256 token  → ~1100 字符
+#   8192 token → 不受限，可按语义边界切
+#
+# 两个都做成可覆盖，是为了跑对照实验（见 eval/run_embed_ablation.py）。
+EMBED_MODEL = os.environ.get("ESP_EMBED_MODEL",
+                             "sentence-transformers/all-MiniLM-L6-v2")
+MAX_CHARS = int(os.environ.get("ESP_MAX_CHARS", "1500"))
 TOP_K = 4
 
 # ─── 混合检索的权重（检索评测驱动出来的，见 eval/run_rag_eval.py）
@@ -124,8 +155,8 @@ def _clean(chunks: list[str]) -> list[str]:
 
 def build_index(max_pages: int | None = None, force: bool = False) -> dict:
     """从 PDF 建索引，落盘到 docs_cache/。"""
-    if INDEX_JSON.exists() and not force:
-        return json.loads(INDEX_JSON.read_text(encoding="utf-8"))["stats"]
+    if _index_json().exists() and not force:
+        return json.loads(_index_json().read_text(encoding="utf-8"))["stats"]
 
     from pypdf import PdfReader
     CACHE.mkdir(exist_ok=True)
@@ -160,7 +191,7 @@ def build_index(max_pages: int | None = None, force: bool = False) -> dict:
     stats["拆开的粘连词"] = n_words
 
     stats["总块数"] = len(all_chunks)
-    INDEX_JSON.write_text(json.dumps(
+    _index_json().write_text(json.dumps(
         {"stats": stats, "chunks": all_chunks}, ensure_ascii=False), encoding="utf-8")
     return stats
 
@@ -174,11 +205,11 @@ def _load() -> tuple[list[dict], object]:
     import numpy as np
     from sentence_transformers import SentenceTransformer
 
-    data = json.loads(INDEX_JSON.read_text(encoding="utf-8"))
+    data = json.loads(_index_json().read_text(encoding="utf-8"))
     _chunks = data["chunks"]
-    npy = CACHE / "vecs.npy"
+    npy = _vecs_npy()
     if _model is None:
-        _model = SentenceTransformer("sentence-transformers/all-MiniLM-L6-v2")
+        _model = SentenceTransformer(EMBED_MODEL)
     if npy.exists():
         _vecs = np.load(npy)
     else:
@@ -238,22 +269,77 @@ def search(query: str, k: int = TOP_K) -> list[dict]:
              "text": chunks[i]["text"]} for i in top]
 
 
+# ═══════════════ 跨语言：中文 query 先翻成英文再检索 ═══════════════
+#
+# 【问题】闭环喂进来的 query 是 s.get("reason")，全中文；而语料 99.9% 英文，
+# all-MiniLM-L6-v2 几乎没见过中英对照数据。实测同一个意思：
+#     "board keeps rebooting"  ↔  "板子一直重启"   相似度 0.053
+# 跟两个完全无关的词一个水平。18 道题的中文版 Hit@1 只有 8/18 = 44%。
+#
+# 【为什么不换多语言模型】做过四格消融（eval/run_embed_ablation.py）：
+#
+#   方案                      中文 Hit@1   建索引     额外开销
+#   现状（直接查中文）         8/18  44%    —         —
+#   换 bge-m3                13/18  72%    647s      模型 2.2GB，向量 3.2→8.5MB
+#   ★ 翻译 + 现有索引         17/18  94%    0         一次小模型调用
+#
+# **显而易见的那个解法（换更强的多语言模型）又慢又贵，还差 22 个点。**
+# 翻译甚至比我手写的英文原题还高一道（17 vs 16）—— 模型的措辞比我好。
+#
+# 【为什么翻译能赢】检索的本质是把 query 和语料放进同一个语义空间。
+# 跨语言模型是"让一个空间同时容纳两种语言"，翻译是"把 query 搬进语料那个空间"。
+# 后者简单得多，而且语料那个空间（纯英文）本来就是模型最擅长的。
+_CJK = re.compile(r"[\u4e00-\u9fff]")
+
+_TRANSLATE_PROMPT = """把下面这个中文技术问题翻译成英文检索查询，\
+用于在 ESP32-S3 英文技术手册里检索。
+要求：保留寄存器名/缩写/型号原样；只输出翻译结果一行，不要解释。
+
+{q}"""
+
+
+async def translate_query(query: str) -> str:
+    """中文 query → 英文。非中文原样返回；翻译失败也原样返回（降级不报错）。"""
+    if not _CJK.search(query):
+        return query
+    try:
+        from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
+                                      ClaudeSDKClient, TextBlock)
+        import config
+        texts: list[str] = []
+        async with ClaudeSDKClient(options=ClaudeAgentOptions(
+                allowed_tools=[], model=config.AGENT_MODEL)) as c:
+            await c.query(_TRANSLATE_PROMPT.format(q=query[:500]))
+            async for m in c.receive_response():
+                if isinstance(m, AssistantMessage):
+                    for b in m.content:
+                        if isinstance(b, TextBlock):
+                            texts.append(b.text)
+        en = " ".join(texts).strip().splitlines()
+        en = en[0].strip() if en else ""
+        # 翻译结果里仍有中文 = 没翻 or 翻了一半，不如用原文
+        return en if en and not _CJK.search(en) else query
+    except Exception:
+        return query          # 翻译是增强，不是依赖；失败就退回原 query
+
+
 async def lookup(query: str, context: str = "") -> dict:
     """「查文档」动作的入口。返回给修复节点看的摘要。"""
-    if not INDEX_JSON.exists():
+    if not _index_json().exists():
         try:
             build_index()
         except Exception as e:
             return {"命中数": 0, "摘要": f"（文档索引不可用：{e}）"}
+    q_en = await translate_query(query)
     try:
-        hits = await asyncio.to_thread(search, query)
+        hits = await asyncio.to_thread(search, q_en)
     except Exception as e:
         return {"命中数": 0, "摘要": f"（检索失败：{e}）"}
 
     parts = []
     for i, h in enumerate(hits, 1):
         parts.append(f"[{i}] 来源 {h['source']}（相关度 {h['score']:.2f}）\n{h['text'][:900]}")
-    return {"命中数": len(hits), "查询": query,
+    return {"命中数": len(hits), "查询": query, "检索用查询": q_en,
             "摘要": "\n\n".join(parts) if parts else "（没有命中相关内容）"}
 
 
@@ -333,7 +419,7 @@ async def answer(query: str, k: int = TOP_K) -> dict:
                                   ClaudeSDKClient, TextBlock)
     import config
 
-    hits = await asyncio.to_thread(search, query, k)
+    hits = await asyncio.to_thread(search, await translate_query(query), k)
     if not hits:
         return {"能答": False, "答案": "", "引用": [], "命中": [],
                 "为什么不能答": "检索没有命中任何内容"}
