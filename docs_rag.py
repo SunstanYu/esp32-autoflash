@@ -208,7 +208,25 @@ def _kw_scores(chunks: list[dict], kws: list[str]):
 
 
 def search(query: str, k: int = TOP_K) -> list[dict]:
-    """混合检索：语义相似度 × 0.7 + 关键词子串命中率 × 0.3。"""
+    """混合检索：VEC_WEIGHT × 语义相似度 + KW_WEIGHT × 关键词子串命中率。
+
+    ⚠️ 权重写在模块顶部的常量里，不要在这里重复数字 —— 上一版 docstring
+    写死了 0.7/0.3，而 B4 的 held-out 把权重改成 0.75/0.25 之后没同步，
+    误导了后来读代码的人。**凡是会变的数字，docstring 里只提名字不抄值。**
+
+    【为什么是加权和，而不是业界标准的 RRF】
+    标准混合检索用 RRF（倒数排名融合）：score = Σ 1/(k + rank_i)，
+    因为不同检索方式的分数【量纲不可比】—— 余弦是 [-1,1]，
+    BM25 无界（可能 3.2 也可能 47.6），加权和没有意义。
+
+    这里能用加权和，是因为两个分量【被刻意设计成同量纲 [0,1]】：
+        sims  = 归一化向量的点积          → [-1, 1]，实际集中在 [0, 0.8]
+        kw    = 命中数 / len(kws)         → [0, 1]   ← 那个除法就是为了这个
+    加权和比 RRF 多保留一个信息：**赢多少**（RRF 只知道谁在前）。
+
+    ⚠️ 如果哪天把关键词分量换成 BM25，**必须同时换成 RRF**，
+    这两件事是绑在一起的，不能只换一半。
+    """
     chunks, vecs = _load()
     qv = _model.encode([query], normalize_embeddings=True)[0]
     sims = vecs @ qv
@@ -237,6 +255,108 @@ async def lookup(query: str, context: str = "") -> dict:
         parts.append(f"[{i}] 来源 {h['source']}（相关度 {h['score']:.2f}）\n{h['text'][:900]}")
     return {"命中数": len(hits), "查询": query,
             "摘要": "\n\n".join(parts) if parts else "（没有命中相关内容）"}
+
+
+# ═══════════════════ 生成侧：带引用的回答 + 拒答 ═══════════════════
+#
+# 【为什么之前只有 R 没有 G】
+# lookup() 把 top-k 原文拼起来就返回给修复节点了。那在闭环里够用
+# （修复节点自己会读），但它不是 RAG —— 没有生成、没有引用对齐、
+# 没有"答不出就说答不出"。
+#
+# 【为什么没有"检索分数门槛"这一道】
+# 直觉做法是：top1 相似度低于某个阈值就直接拒答，省一次模型调用。
+# 实测（2026-09-29，18 道可答 + 5 道不可答）证明这条路走不通：
+#
+#     0.627  brownout                    ← 可答
+#   ★ 0.623  CAN FD bit timing           ← 不可答（语料里 0 块，但 TWAI 有 88 块）
+#     0.616  xtal32k                     ← 可答
+#
+# 不可答题【夹在可答题中间】。最优单一门槛也只能到 91%，
+# 而它漏掉的恰好是两个【近陷阱】（CAN FD / USB 3.0）——
+# 问的是语料里没有的东西，但会召回大量"相近但不是"的高分内容。
+# 这正是最危险的一类：朴素系统会拿 CAN 2.0 的资料自信地回答 CAN FD。
+#
+#   ▸ **相似度分数不是置信度。** 它衡量的是"像不像"，不是"够不够回答"。
+#
+# 而且门槛是在 18 个样本上调的，误拒（把可答题拒掉）比漏拒更贵——
+# 和 fixer 里那条特征串的教训是同一条。所以这一道【不做】，
+# 拒答完全交给生成层：让模型看着召回的内容判断"这些能不能回答这个问题"。
+
+ANSWER_PROMPT = """你是一个技术文档问答环节。下面是从 ESP32-S3 技术手册里
+检索出来的片段，请【只依据这些片段】回答问题。
+
+问题：{query}
+
+检索到的片段：
+{chunks}
+
+---
+
+严格要求：
+
+1. **只能用上面的片段作答。** 不许用你自己关于 ESP32 或其他芯片的知识补充。
+2. **片段里没有答案就直说没有。** 尤其注意这种情况：片段讲的是一个
+   【相近但不同】的东西（比如问 CAN FD，片段讲的是 CAN 2.0 / TWAI；
+   问 USB 3.0，片段讲的是 USB 2.0）。这种【必须拒答】，
+   不要用相近的内容凑一个看起来合理的答案。
+3. 答案里每一句实质性陈述后面标出它来自哪个片段，格式 `[编号]`。
+4. 只输出一个 JSON，不要有别的文字：
+
+{{"能答": true/false,
+  "答案": "……[1]……[3]",
+  "引用": [1, 3],
+  "为什么不能答": "能答时留空；不能答时一句话说明片段里缺什么"}}
+"""
+
+
+def _parse_answer(text: str) -> dict:
+    """从模型输出里抠 JSON。抠不出来【按拒答处理】——
+    宁可报"答不了"，也不要把一段没法核对的文字当成答案。"""
+    m = re.search(r"\{.*\}", text, re.S)
+    if m:
+        try:
+            d = json.loads(m.group(0))
+            cited = [int(x) for x in (d.get("引用") or []) if str(x).strip().isdigit()]
+            return {"能答": bool(d.get("能答")), "答案": str(d.get("答案", "")),
+                    "引用": cited, "为什么不能答": str(d.get("为什么不能答", "")),
+                    "解析失败": False}
+        except (json.JSONDecodeError, ValueError):
+            pass
+    return {"能答": False, "答案": "", "引用": [],
+            "为什么不能答": f"模型输出无法解析为 JSON：{text[:160]}", "解析失败": True}
+
+
+async def answer(query: str, k: int = TOP_K) -> dict:
+    """带引用的回答；答不出就拒答。返回结构可被评测机器核对。"""
+    from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
+                                  ClaudeSDKClient, TextBlock)
+    import config
+
+    hits = await asyncio.to_thread(search, query, k)
+    if not hits:
+        return {"能答": False, "答案": "", "引用": [], "命中": [],
+                "为什么不能答": "检索没有命中任何内容"}
+
+    chunks = "\n\n".join(
+        f"[{i}] （来源 {h['source']}，相关度 {h['score']:.2f}）\n{h['text'][:1200]}"
+        for i, h in enumerate(hits, 1))
+
+    texts: list[str] = []
+    async with ClaudeSDKClient(options=ClaudeAgentOptions(
+            allowed_tools=[], model=config.AGENT_MODEL)) as c:
+        await c.query(ANSWER_PROMPT.format(query=query, chunks=chunks))
+        async for msg in c.receive_response():
+            if isinstance(msg, AssistantMessage):
+                for b in msg.content:
+                    if isinstance(b, TextBlock):
+                        texts.append(b.text)
+
+    out = _parse_answer(" ".join(texts))
+    out["命中"] = [{"编号": i, "source": h["source"], "score": round(h["score"], 3),
+                    "text": h["text"]} for i, h in enumerate(hits, 1)]
+    out["查询"] = query
+    return out
 
 
 if __name__ == "__main__":

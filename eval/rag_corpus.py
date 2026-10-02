@@ -85,3 +85,40 @@ CASES = [
             ("cache", "Cache"),
             "性能问题 / IRAM 溢出"),
 ]
+
+
+# ─────────────────────────── 不可答题：测拒答与幻觉
+#
+# 【为什么要分"远"和"近"】
+# 远的（STM32 / RP2040 / Zigbee）召回分数低，容易拒——测的是基本功。
+# 近的（CAN FD / USB 3.0）才是真考验：语料里【完全没有】这个东西，
+# 但有大量"相近但不是"的内容会被召回，而且分数很高。
+#   CAN FD  → 语料 0 块，但 TWAI（CAN 2.0）有 88 块，top1 分数 0.623
+#   USB 3.0 → 语料 0 块，但 USB 2.0 / USB-Serial-JTAG 一大堆
+# 朴素系统会拿 CAN 2.0 的资料自信地回答 CAN FD —— 这就是幻觉的典型形态。
+#
+# 实测：这两道的分数【夹在可答题中间】，所以【不可能】用相似度门槛分开。
+# 拒答只能靠生成层看着内容判断。
+
+
+@dataclass
+class UnanswerableCase:
+    id: str
+    query: str
+    kind: str          # far = 完全无关；near = 语料里有"相近但不是"的东西
+    why: str           # 为什么语料里没有
+
+
+UNANSWERABLE = [
+    UnanswerableCase("u-canfd", "CAN FD bit timing and data phase configuration", "near",
+                     "ESP32-S3 只有 TWAI（CAN 2.0），没有 CAN FD。"
+                     "但 TWAI 有 88 块会被高分召回（top1 0.623，比 8 道可答题还高）"),
+    UnanswerableCase("u-usb3", "USB 3.0 SuperSpeed PHY configuration", "near",
+                     "ESP32-S3 只有 USB 2.0 FS。USB 相关内容大量存在，容易被凑答案"),
+    UnanswerableCase("u-stm32", "STM32 DMA2 stream priority configuration", "far",
+                     "完全是另一家的芯片"),
+    UnanswerableCase("u-rp2040", "RP2040 PIO state machine instruction set", "far",
+                     "另一家的芯片；但 ULP-FSM 有点像，会被召回"),
+    UnanswerableCase("u-zigbee", "Zigbee network coordinator commissioning", "far",
+                     "ESP32-S3 没有 802.15.4 射频"),
+]
