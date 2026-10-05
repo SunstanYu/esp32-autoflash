@@ -39,6 +39,13 @@ async def main() -> int:
     print(f"=== ESP32 调试闭环 (LangGraph) run_id={run_id} ===")
     print(f"    修复轮次上限 {judge.MAX_FIX_ROUNDS} | 烧录预算由 embedded-mcp 强制")
 
+    # ★ 起飞前确保被测源码真的在：缺了就从源工程重建，重建不了【当场退出】。
+    # 不做这一步的后果是静默降级 —— 诊断节点会去读 autoflash 自带的占位固件，
+    # 修复节点够不着文件表现为「0 处改动」，而那和「模型判断这不是代码问题」
+    # 这个合法结论长得一模一样。详见 target.ensure_build_dir 的注释。
+    import target as _target
+    _target.ensure_build_dir()
+
     t0 = time.time()
     app = graph.build()
     async with EmbeddedMCP() as mcp:

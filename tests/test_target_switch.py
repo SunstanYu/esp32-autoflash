@@ -246,6 +246,38 @@ for tid, f in FACTS.items():
     check(f"{tid}: 诊断节点读得到被测源码", f.get("diagnose_reaches_src"), True)
     check(f"{tid}: 修复节点读得到被测源码", f.get("fixer_reaches_src"), True)
 
+print("\nTD6.5 ★ 构建目录缺失能自愈，缺不了就大声失败")
+# 2026-10-05：/tmp/spdl_build 被系统清掉，导致 TD6 红了两条。
+# 根因不是路径写错，是 sync_pio_project() 【定义了但没有任何地方调用】——
+# 构建目录是手工建起来的，一清就永久消失。
+import os as _o, subprocess as _sp, sys as _s
+import target as _tg
+
+check("默认构建目录不在 /tmp（会被系统清掉）",
+      _tg._DEFAULT_BUILD_DIR.startswith("/tmp"), False)
+check("有 ensure_build_dir 这个入口", hasattr(_tg, "ensure_build_dir"), True)
+
+# ★ 真正要守的：run.py 必须【调用】它。
+# 本次事故的根因就是"定义了没人调"，所以这一条断言的是【连线】，不是存在。
+_runpy = (pathlib.Path(__file__).resolve().parents[1] / "run.py").read_text("utf-8")
+check("★ run.py 真的调用了 ensure_build_dir（不是定义了没人调）",
+      "ensure_build_dir()" in _runpy, True)
+
+# 源工程和构建目录都不在时，必须退出而不是静默降级
+_probe = _sp.run(
+    [_s.executable, "-c",
+     "import sys;sys.path.insert(0,'.');import target;"
+     "t=target.current();object.__setattr__(t,'source_root','/no/such/repo');"
+     "target.ensure_build_dir(t)"],
+    cwd=str(pathlib.Path(__file__).resolve().parents[1]),
+    env={**_o.environ, "ESP32_AUTOFLASH_TARGET": "starved-tasks",
+         "STARVED_BUILD_DIR": "/tmp/__nope__/__nope__"},
+    capture_output=True, text=True)
+check("源码够不着时非零退出（不静默降级）", _probe.returncode != 0, True)
+check("错误信息说清了为什么不能忽略",
+      "分析一个和现象毫无关系" in _probe.stdout + _probe.stderr
+      or "无法重建" in _probe.stdout + _probe.stderr, True)
+
 print("\nTD5 fail_markers 各自独立生效")
 check("starved-tasks 有 fail_markers", bool(B.get("fail_markers")), True)
 check("加上标记后不再 PASS", B.get("verdict_with_marker") != "pass", True)

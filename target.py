@@ -191,16 +191,33 @@ AVGMETER = Target(
 #   · 温度来自 DHT11 而不是片上传感器，区间不同
 #   · 它是 PlatformIO 工程（src/*.cpp），arduino-cli 编不了，
 #     需要先同步成 .ino 布局 —— 见 sync_pio_project()
+# ★ PlatformIO 工程的构建目录落点。
+#
+# 原来默认是 /tmp/spdl_build/spdl_build —— 语义上没错（它确实是派生物，
+# sync_pio_project() 随时能重建），但 macOS 会定期清 /tmp，
+# 于是目录会【无声无息地消失】，而后果极其隐蔽：
+#   · _target_dirs() 发现目录不存在，静默返回 []
+#   · 诊断节点于是去读 autoflash 自带的 sketch.ino，
+#     一本正经地分析一个和现象毫无关系的程序
+#   · 修复节点够不着文件，表现为「0 处改动」
+#     —— 而这很容易被误读成「模型判断这不是代码问题」
+#
+# 2026-10-05 就是这样被 tests/test_target_switch.py 抓到的（测试干得对）。
+# 换成 ~/.cache：仍然是 cache 语义（可随时重建、不进 git），
+# 但不会被系统清掉。STARVED_BUILD_DIR 仍可覆盖。
+_DEFAULT_BUILD_DIR = os.path.join(
+    os.path.expanduser("~"), ".cache", "esp32-autoflash", "spdl_build", "spdl_build")
+
 STARVED_LOGGER = Target(
     id="starved-logger",
     display_name="低功耗农业环境监测节点（Starved Power Data Logger）",
-    sketch_dir=os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build"),
+    sketch_dir=os.environ.get("STARVED_BUILD_DIR", _DEFAULT_BUILD_DIR),
     # ⚠️ allow_root 是【显式授予】的目录边界，不是配置项。
     # 第一次切过来时 embedded-mcp 直接拒绝了：
     #   「/tmp/spdl_build 不在允许的项目根目录内。允许的是 …/esp32-autoflash」
     # 这说明那道护栏是真的在挡。放开必须是一个有意识的动作，
     # 而且范围要尽量窄 —— 给构建目录的父目录，不给 /tmp。
-    allow_root=os.path.dirname(os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build")),
+    allow_root=os.path.dirname(os.environ.get("STARVED_BUILD_DIR", _DEFAULT_BUILD_DIR)),
     board="adafruit_feather_esp32s3_nopsram",
     expect_keywords=("[MODE]", "[BAT]"),
     stats_re=re.compile(r"moisture=(?P<moisture>-?\d+).*?battery_mv=(?P<battery>\d+)"),
@@ -232,8 +249,8 @@ STARVED_LOGGER = Target(
 STARVED_LOGGER_TASKS = Target(
     id="starved-tasks",
     display_name="农业节点 · FreeRTOS 四任务（常驻模式）",
-    sketch_dir=os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build"),
-    allow_root=os.path.dirname(os.environ.get("STARVED_BUILD_DIR", "/tmp/spdl_build/spdl_build")),
+    sketch_dir=os.environ.get("STARVED_BUILD_DIR", _DEFAULT_BUILD_DIR),
+    allow_root=os.path.dirname(os.environ.get("STARVED_BUILD_DIR", _DEFAULT_BUILD_DIR)),
     board="adafruit_feather_esp32s3_nopsram",
     expect_keywords=("4 tasks running", "[SUPERV] stack_free"),
     # 从 supervisor 那行里抠四个栈的剩余字节。栈深是我估的，实测余量才算数。
@@ -273,6 +290,52 @@ def current() -> Target:
     if tid not in TARGETS:
         raise SystemExit(f"未知 target {tid!r}，可选：{list(TARGETS)}")
     return TARGETS[tid]
+
+
+def ensure_build_dir(t: "Target | None" = None) -> str:
+    """确保被测工程的源码真的在 sketch_dir 里。缺了就重建，重建不了就【大声失败】。
+
+    ★ 2026-10-05 补。在此之前 sync_pio_project() 【定义了但没有任何地方调用】
+    —— 构建目录是手工跑一次建起来的，/tmp 一清就永久消失。
+
+    【为什么必须大声失败，不能静默降级】
+    源码够不着时，闭环不会报错，它会：
+      · 诊断节点去读 autoflash 自带的 sketch.ino，一本正经分析一个无关程序
+      · 修复节点够不着文件 → 「0 处改动」
+    而「0 处改动」是个【歧义信号】—— 它也可能是「模型判断这不是代码问题」
+    这个合法结论。两者长得一样，混在一起就没法归因。
+
+    这和 fixer 里那四道基础设施识别是同一个形状：
+    **把"什么都没做"的不同成因分开，是让系统可诊断的前提。**
+    """
+    import target as _self
+    t = t or _self.current()
+    d = t.sketch_dir
+    if not d:
+        return d
+
+    entry = os.path.join(d, os.path.basename(d.rstrip("/")) + ".ino")
+    if os.path.isfile(entry):
+        return d                                  # 已经在，什么都不用做
+
+    src = t.source_root
+    if not src:
+        raise SystemExit(
+            f"❌ 档案 {t.id!r} 的 sketch_dir 不存在且没声明 source_root，无法重建：\n"
+            f"   {d}\n"
+            f"   这不是能忽略的问题 —— 继续跑的话，诊断节点会去读 autoflash\n"
+            f"   自带的占位固件，然后分析一个和现象毫无关系的程序。")
+    if not os.path.isdir(src):
+        raise SystemExit(
+            f"❌ 档案 {t.id!r} 的源工程不在：{src}\n"
+            f"   构建目录 {d} 也不存在，无法重建。\n"
+            f"   是不是换了机器 / 仓库被移走了？设 STARVED_BUILD_DIR 或改 source_root。")
+
+    print(f"[target] 构建目录缺失，从源工程重建：{src} → {d}", flush=True)
+    sync_pio_project(src, d)
+    if not os.path.isfile(entry):
+        raise SystemExit(f"❌ 重建后仍然没有入口文件 {entry}，检查 {src}/src/main.cpp")
+    return d
 
 
 def sync_pio_project(src_root: str, dest: str) -> str:
