@@ -29,13 +29,27 @@ from eval.rag_corpus import CASES    # noqa: E402
 RESULTS = ROOT / "eval" / "results"
 
 
+def _contains(text: str, must: tuple[str, ...]) -> bool:
+    """事实串匹配，【大小写不敏感】。
+
+    ★ 2026-10-05 发现的判据缺陷：手册正文写 "Secure boot - permission control"，
+    而大写的 "Secure Boot" 只出现在图注里。区分大小写时命中 4 块，
+    不区分命中 9 块 —— f-secureboot 那道题因此被判成检索失败，
+    **实际上是判据漏了**。
+
+    寄存器名（GPIO_OUT_REG）本来就唯一，放宽大小写不会引入误判。
+    """
+    low = text.lower()
+    return any(m.lower() in low for m in must)
+
+
 def hit(chunks: list[dict], must: tuple[str, ...]) -> bool:
-    return any(any(m in c["text"] for m in must) for c in chunks)
+    return any(_contains(c["text"], must) for c in chunks)
 
 
 def first_hit_rank(chunks: list[dict], must: tuple[str, ...]) -> int | None:
     for i, c in enumerate(chunks, 1):
-        if any(m in c["text"] for m in must):
+        if _contains(c["text"], must):
             return i
     return None
 

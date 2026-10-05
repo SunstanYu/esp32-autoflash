@@ -44,7 +44,7 @@ def _tag() -> str:
     把配置写进文件名，物理上不可能读错。
     """
     name = EMBED_MODEL.rsplit("/", 1)[-1]
-    return f"{name}-{MAX_CHARS}"
+    return f"{name}-{MAX_CHARS}" + ("" if CHUNK_HEADER else "-nohdr")
 
 _SECTION = re.compile(r"^\d+\.\d+(?:\.\d+)*\s", re.MULTILINE)
 # ★ 这两个【不是独立参数】，它们被 embedding 模型的 max_seq_length 绑在一起。
@@ -61,6 +61,19 @@ _SECTION = re.compile(r"^\d+\.\d+(?:\.\d+)*\s", re.MULTILINE)
 EMBED_MODEL = os.environ.get("ESP_EMBED_MODEL",
                              "sentence-transformers/all-MiniLM-L6-v2")
 MAX_CHARS = int(os.environ.get("ESP_MAX_CHARS", "1500"))
+
+# ★ 长章节被硬切时，给后续每一片补回章节标题。
+#
+# 实测：2154 块里【一半】是长章节被 MAX_CHARS 等宽切出来的续片，
+# 而续片【不知道自己属于哪一节】—— 向量里没有任何章节信息。
+# 断的地方还常常在句子中间：
+#     第1片结尾 "… Clock speed: up to 240 MHz • CoreMark score: – Two "
+#     第2片开头 "cores at 240 MHz: 1329.92 CoreMark …"
+# 检索"ESP32-S3 主频"时，第1片有标题做上下文，第2片什么都没有——
+# 哪怕答案（240 MHz、CoreMark 分数）正好在第2片里。
+#
+# 补标题是三种修法里最便宜的一个（另两个是递归降级切、加 overlap）。
+CHUNK_HEADER = os.environ.get("ESP_CHUNK_HEADER", "1") == "1"
 TOP_K = 4
 
 # ─── 混合检索的权重（检索评测驱动出来的，见 eval/run_rag_eval.py）
@@ -142,9 +155,14 @@ def _structural_chunk(text: str) -> list[str]:
             continue
         if len(block) <= MAX_CHARS:
             out.append(block)
-        else:
-            for i in range(0, len(block), MAX_CHARS):
-                out.append(block[i:i + MAX_CHARS])
+            continue
+        # 章节太长 → 等宽硬切。给续片补回章节标题（见 CHUNK_HEADER 注释）
+        head = block.split("\n", 1)[0].strip()[:100] if CHUNK_HEADER else ""
+        for i in range(0, len(block), MAX_CHARS):
+            piece = block[i:i + MAX_CHARS]
+            if i and head:                       # 第 1 片本来就带标题，不用补
+                piece = f"{head}（续）\n{piece}"
+            out.append(piece)
     return out
 
 
