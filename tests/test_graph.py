@@ -11,6 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import diagnose
 import graph
+import docs_rag as _dr
 import judge
 from judge import Verdict
 
@@ -424,5 +425,28 @@ check("决策预算用尽时不再派发动作",
 
 # ⑱ 工作记忆的断言已移到 tests/test_memory.py（两个节点共用同一份记忆）
 
+print("\n⑲ ReAct 式查文档回边（2026-10-06）")
+# 原来「查文档 → 修复」是条直路，模型没机会说「这次没查到，换个词再试」。
+# 加回边之后形状才是 ReAct；但终止必须【仍在代码手里】。
+check("查到了 → 去修复", graph.after_lookup({}), "修复")
+check("基础设施失败 → 问人", graph.after_lookup({"infra_error": "x"}), "问人")
+check("★ 没查到且还有次数 → 回诊断（换个说法再查）",
+      graph.after_lookup({"doc_tried": [{"疑似没有": True}], "doc_lookups": 1}), "诊断")
+check("★ 查到顶了 → 去修复，不许一直查",
+      graph.after_lookup({"doc_tried": [{"疑似没有": True}],
+                          "doc_lookups": graph.MAX_DOC_LOOKUPS}), "修复")
+check("查到了就不回诊断（即使次数没用完）",
+      graph.after_lookup({"doc_tried": [{"疑似没有": False}], "doc_lookups": 0}), "修复")
+check("没有 doc_tried 记录时不回诊断（防空列表误判）",
+      graph.after_lookup({"doc_lookups": 0}), "修复")
+check("查文档上限是代码常量，不是模型决定",
+      isinstance(graph.MAX_DOC_LOOKUPS, int) and graph.MAX_DOC_LOOKUPS >= 1, True)
+
+print("⑳ 低分阈值的依据（见第九节实测）")
+# 故障现象题 top1 最高 0.393；可答题 top1 最低 0.456。阈值必须落在中间，
+# 否则要么挡不住「手册不写这类」，要么把能答的题判成没有。
+check("阈值落在 0.393 与 0.456 之间", 0.393 < _dr.LOW_SCORE < 0.456, True)
+
+print()
 print(f"结果：{len(fails)} 项失败" if fails else "结果：全部通过 ✅")
 sys.exit(1 if fails else 0)

@@ -189,7 +189,17 @@ EDGE_INPUTS = {
         ("改代码", "再采数据", "查文档", "重烧一次", "查板子", "升级给人", "不存在的动作")
     ] + [{"action": "改代码", "decisions": [{}] * 99}],
     graph.after_fix: [{}, {"infra_error": "x"}],
-    graph.after_lookup: [{}, {"infra_error": "x"}],
+    # 2026-10-06 ReAct 回边：检索分数低 → 回诊断换个说法再查。
+    # 三个出口：修复（查到了）/ 诊断（没查到且还有次数）/ 问人（infra）。
+    # 注意第三个用例必须【次数没到顶】，到顶就去修复了 —— 这正是
+    # 「模型可以决定再查一次，但不能决定一直查下去」那条护栏。
+    graph.after_lookup: [
+        {},                                                        # 查到了 → 修复
+        {"infra_error": "x"},                                      # → 问人
+        {"doc_tried": [{"疑似没有": True}], "doc_lookups": 1},      # → 诊断
+        {"doc_tried": [{"疑似没有": True}],
+         "doc_lookups": graph.MAX_DOC_LOOKUPS},                     # 到顶 → 修复
+    ],
     graph.after_probe: [{"board_offline": True}, {"board_offline": False}],
     graph.after_wait_human: [{}, {"human_resume": "读串口"}, {"human_resume": "编译"}],
 }

@@ -46,7 +46,11 @@ with sealed(docs=DOC_HIT) as f:
                      {"action_note": "RTC_CNTL 寄存器", "fix_hint": "H", "fix_round": 2})
     check("L1 query 用 action_note", f.docs_calls[-1]["q"], "RTC_CNTL 寄存器")
     check("L6 context 用 fix_hint", f.docs_calls[-1]["context"], "H")
-    check("L3 键集", set(out), {"doc_answer", "rounds"})
+    # 2026-10-06 加了 ReAct 回边：查文档要吐出【检索质量】，
+    # 否则 after_lookup 没有依据判断「要不要回诊断换个说法再查」。
+    check("L3 键集", set(out), {"doc_answer", "rounds", "doc_lookups", "doc_tried"})
+    check("L3 记了查了第几次", out["doc_lookups"], 1)
+    check("L3 记了查过什么 query", out["doc_tried"][0]["query"], "RTC_CNTL 寄存器")
     check("L3 摘要进 doc_answer", out["doc_answer"], DOC_HIT["摘要"])
     check("L3 记录带 round", out["rounds"][0]["round"], 2)
     check("L3 记录键集", set(out["rounds"][0]), {"round", "查文档"})

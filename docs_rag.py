@@ -76,6 +76,21 @@ MAX_CHARS = int(os.environ.get("ESP_MAX_CHARS", "1500"))
 CHUNK_HEADER = os.environ.get("ESP_CHUNK_HEADER", "1") == "1"
 TOP_K = 4
 
+# ★ 「手册里大概没这东西」的分数阈值。
+#
+# 第九节的数据给了它经验依据：
+#     可答题 top1 最低分        0.456
+#     故障现象题 top1 最高分    0.393     ← 阈值能分开这一类
+#     CAN FD（近义替代）        0.623     ← 分不开
+#
+# 所以这个阈值【只挡「文体不匹配」那一类】—— 问的东西手册压根不写
+# （故障现象、排错步骤）。而那恰好是闭环最常问的（q = s.get("reason")）。
+# 挡不住「近义替代」（问 CAN FD 召回 TWAI）—— 那一类只能靠生成层拒答。
+#
+# 取 0.45 而不是 0.42：宁可偶尔多问一次诊断，也别把能答的题判成没有。
+# 误判「有」的代价是多查一轮；误判「没有」的代价是放弃了手里的答案。
+LOW_SCORE = 0.45
+
 # ─── 混合检索的权重（检索评测驱动出来的，见 eval/run_rag_eval.py）
 #
 # 【为什么不能只靠 embedding】
@@ -121,22 +136,64 @@ _vecs = None
 
 
 # ─────────────────────────────── 索引构建
+# 目录行有【两种编号格式】，漏掉第二种是 2026-10-06 查「工作温度」时发现的：
+#   正文目录（Contents）    6.5.2 GPIO Matrix 233          ← 点号分隔
+#   表格/图目录（List of）  5-2 Recommended Operating… 64  ← ★【连字符】
+# 原来的正则只认点号，于是 datasheet 的 List of Tables / List of Figures
+# 整段漏了进来 —— 58 行、4 个块，而其中一个块在「esp32 工作温度」这个
+# 真实查询里被召回到了 top-4（相关度 0.65）。
+#
+# 为什么这类块特别坏：它含关键词（"Recommended Operating Conditions"、
+# "ambient temperature"）但【不含答案】，纯粹是噪声；
+# 更阴险的是修订历史那种块里还带着【真数字】（某型号温度从 105 改成 85），
+# 模型拿它当答案会得出一个只对单一型号成立的结论。
+# 第三种格式是 2026-10-06 第二轮才发现的：【一级章节】目录行只有一个数字，
+# 既没有点也没有连字符 ——「1 ESP32-S3 Series Comparison 13」。残留 169 行。
+# 要求标题首字母大写，避免误伤「3 bits are reserved 0」这类正文。
+_TOC_DOT = re.compile(r"^\d+\.\d+(\.\d+)*\s+\S.*\s\d{1,4}$")   # 6.5.2 标题 233
+_TOC_DASH = re.compile(r"^\d+-\d+\s+\S.*\s\d{1,4}$")              # 5-2 标题 64
+_TOC_TOP = re.compile(r"^\d{1,2}\s+[A-Z]\S.*\s\d{1,4}$")           # 1 Title 13
+
+
 def _is_toc_line(line: str) -> bool:
-    """目录行：『章节号 标题 页码』，以数字结尾。
+    """目录行：『编号 标题 页码』，以页码结尾。
 
     正文里的章节标题不会以页码结尾，这是区分两者的可靠信号。
+    编号有点号（正文目录）和连字符（表格/图目录）两种格式，都要认。
     """
     s = line.strip()
     if not s:
         return False
-    return bool(re.match(r"^\d+\.\d+(\.\d+)*\s+\S.*\s\d{1,4}$", s))
+    return bool(_TOC_DOT.match(s) or _TOC_DASH.match(s) or _TOC_TOP.match(s))
+
+
+# ★ 修订历史（Revision History / Change Log）必须整段剔掉。
+#
+# 2026-10-06「esp32 工作温度是多少」这个真实查询里，它被召回到 rank 4：
+#     2022-12 v1.5
+#     • Updated the ambient temperature for ESP32-S3FH4R2 from -40~105 °C to -40~85 °C
+#
+# 它比目录更危险：**含关键词，而且含真数字**。
+# 模型拿它当答案会得出「工作温度是 -40~85°C」——
+# 而那只对 FH4R2 这一个型号成立，且是"某版本改了什么"的记录，不是规格。
+#
+# 判据：一行里同时出现「日期/版本号」和「Updated/Added/Removed」这类动词。
+# 只按日期判会误伤正文（手册里会引用日期），只按动词判也会。
+_REV_LINE = re.compile(
+    r"^\s*(?:\d{4}-\d{2}\s+v?[\d.]+|v[\d.]+\s+\d{4}-\d{2})\s*$"      # "2022-12 v1.5"
+    r"|^\s*•?\s*(?:Updated|Added|Removed|Revised|Deleted|Changed)\b.*$",  # "• Updated the …"
+    re.I)
+
+
+def _is_revision_line(line: str) -> bool:
+    return bool(_REV_LINE.match(line.strip()))
 
 
 def _strip_toc(text: str) -> tuple[str, int]:
     """剔除目录行。返回 (清理后文本, 剔除行数)。"""
     kept, dropped = [], 0
     for line in text.splitlines():
-        if _is_toc_line(line):
+        if _is_toc_line(line) or _is_revision_line(line):
             dropped += 1
         else:
             kept.append(line)
@@ -357,7 +414,9 @@ async def lookup(query: str, context: str = "") -> dict:
     parts = []
     for i, h in enumerate(hits, 1):
         parts.append(f"[{i}] 来源 {h['source']}（相关度 {h['score']:.2f}）\n{h['text'][:900]}")
+    best = max((h["score"] for h in hits), default=0.0)
     return {"命中数": len(hits), "查询": query, "检索用查询": q_en,
+            "最高分": round(best, 3), "疑似没有": best < LOW_SCORE,
             "摘要": "\n\n".join(parts) if parts else "（没有命中相关内容）"}
 
 

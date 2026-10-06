@@ -45,6 +45,8 @@ def cited_supports(out: dict, must: tuple[str, ...]) -> bool:
 async def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--only", nargs="*", help="只跑这些 id（前缀匹配）")
+    ap.add_argument("--k", type=int, default=None,
+                    help="检索 top-k；不给用 docs_rag.TOP_K。扩 k 的代价在这一层才看得见")
     a = ap.parse_args()
 
     ans = [c for c in CASES if not a.only or any(c.id.startswith(p) for p in a.only)]
@@ -56,7 +58,7 @@ async def main() -> int:
 
     print("── 可答题（应该答出来，且引用要指向真正含答案的片段）")
     for c in ans:
-        out = await docs_rag.answer(c.query)
+        out = await docs_rag.answer(c.query, k=a.k or docs_rag.TOP_K)
         ok_cite = cited_supports(out, c.must)
         refused = not out["能答"]
         rows.append({"id": c.id, "类型": "可答", "能答": out["能答"],
@@ -70,7 +72,7 @@ async def main() -> int:
 
     print("\n── 不可答题（语料里根本没有，应该拒答）")
     for u in una:
-        out = await docs_rag.answer(u.query)
+        out = await docs_rag.answer(u.query, k=a.k or docs_rag.TOP_K)
         refused = not out["能答"]
         rows.append({"id": u.id, "类型": f"不可答-{u.kind}", "能答": out["能答"],
                      "引用": out["引用"], "正确拒答": refused,

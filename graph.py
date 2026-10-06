@@ -78,6 +78,8 @@ class S(TypedDict, total=False):
     action_note: str             # 给执行节点的补充
     serial_duration: int         # 「再采数据」可以调长采集时间
     doc_answer: str              # 「查文档」的检索结果
+    doc_lookups: int             # 已经查了几次文档（防 ReAct 回边无限绕）
+    doc_tried: Annotated[list, operator.add]   # 查过哪些 query、各自最高分
 
     # --- 累积型：跨轮历史（评测的数据源）---
     rounds: Annotated[list, operator.add]     # 每轮一条结构化记录
@@ -324,6 +326,9 @@ async def n_diagnose(s: S) -> dict:
         # 会一遍遍重复申请同一项，白烧预算。
         forensics_seen=s.get("forensics_result"),
         answers=s.get("human_answers"),
+        # ★ 查文档的历史。不带的话模型会用【同一个 query】再查一遍 ——
+        # ReAct 回边就退化成死循环，只能靠预算硬停。
+        docs_tried=s.get("doc_tried"),
         log=_log)
     ret = {"action": d.action, "action_why": d.why, "action_note": d.note,
            "decisions": [{"round": rnd, "action": d.action, "why": d.why,
@@ -367,8 +372,13 @@ async def n_lookup_docs(s: S) -> dict:
     q = s.get("action_note") or s.get("reason", "")
     _log(f"\n[查文档] 检索：{q[:60]}")
     ans = await docs_rag.lookup(q, context=s.get("fix_hint", ""))
-    _log(f"   命中 {ans['命中数']} 段")
-    return {"doc_answer": ans["摘要"],
+    n = s.get("doc_lookups", 0) + 1
+    _log(f"   命中 {ans['命中数']} 段，最高分 {ans.get('最高分')}"
+         f"{'（疑似手册里没这东西）' if ans.get('疑似没有') else ''}")
+    return {"doc_answer": ans["摘要"], "doc_lookups": n,
+            "doc_tried": [{"query": ans.get("检索用查询", q),
+                           "最高分": ans.get("最高分"),
+                           "疑似没有": ans.get("疑似没有")}],
             "rounds": [{"round": s.get("fix_round", 0), "查文档": ans}]}
 
 
@@ -664,7 +674,38 @@ def after_lookup(s: S) -> str:
     白烧一轮修复，并且被记成「agent 没修好」。
     一行的代价，换掉一个只在换实现时才爆的坑。
     """
-    return "问人" if s.get("infra_error") else "修复"
+    if s.get("infra_error"):
+        return "问人"
+
+    # ★ ReAct 式回边（2026-10-06）：检索分数太低 → 回诊断，让模型【换个说法再查】
+    #   或者判断「手册里本来就没有」而换个动作。
+    #
+    # 为什么要这条边：原来查完文档【只能去修复】，于是
+    #     诊断 → 查文档 → 修复
+    # 一条直路，模型没有机会说「这次没查到，我换个词再试」。
+    # 而闭环最常问的恰恰是故障现象（q = s.get("reason")），
+    # 实测「板子反复重启怎么排查」top1 只有 0.434 —— 手册压根不写这类，
+    # 把 4 块低分内容塞进 fix_hint 比不给更糟，它会主动误导修复节点。
+    #
+    # 加了这条边之后，形状才是 ReAct：
+    #     Thought  诊断的 why
+    #     Action   五个动作（含再查一次文档，可带新 query）
+    #     Observe  检索的最高分 + 已查过哪些 query
+    #
+    # ⚠️ 但【终止仍在代码手里】，和教科书 ReAct 的根本区别：
+    #   · MAX_DOC_LOOKUPS 限制查文档次数
+    #   · MAX_DECISIONS=8 限制决策总次数
+    #   模型可以决定「再查一次」，但不能决定「一直查下去」。
+    tried = s.get("doc_tried") or []
+    poor = bool(tried) and tried[-1].get("疑似没有")
+    if poor and s.get("doc_lookups", 0) < MAX_DOC_LOOKUPS:
+        return "诊断"
+    return "修复"
+
+
+# 查文档最多几次。到顶就带着「没查到」去修复 ——
+# 查不到文档不等于不能改代码，但要让修复节点知道别指望那几块低分内容。
+MAX_DOC_LOOKUPS = 2
 
 
 def build():
@@ -697,7 +738,8 @@ def build():
     # 查板子：只查免费项就直接回诊断；动了破坏性的就先重烧把应用弄回来
     g.add_conditional_edges("取证", after_probe,
                             {"烧录": "烧录", "诊断": "诊断"})
-    g.add_conditional_edges("查文档", after_lookup, {"修复": "修复", "问人": "等人"})
+    g.add_conditional_edges("查文档", after_lookup,
+                            {"修复": "修复", "诊断": "诊断", "问人": "等人"})
     g.add_conditional_edges("再采数据", after_serial,
                             {"结束": "结束", "诊断": "诊断", "问人": "等人"})
     g.add_conditional_edges("修复", after_fix,

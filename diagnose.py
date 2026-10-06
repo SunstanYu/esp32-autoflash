@@ -347,6 +347,7 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
                  rounds: list | None = None,
                  forensics_seen: dict | None = None,
                  answers: list | None = None,
+                 docs_tried: list | None = None,
                  log=print) -> Decision:
     """让模型决定下一步。
 
@@ -360,10 +361,25 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
     fx_seen = "（还没查过板子）"
     if forensics_seen:
         fx_seen = json.dumps(forensics_seen, ensure_ascii=False)[:1500]
+    # ★ 查文档的历史。让模型看见「我查过什么、分数多少」，
+    # 否则它会用同一个 query 再查一遍（ReAct 回边退化成死循环）。
+    #
+    # ⚠️ 变量名不能叫 docs_block —— 那个名字已经被 PROMPT 里的
+    # {docs_block}（档案声明的意图文档，README 之类）占了。
+    # 撞名之后 PROMPT.format 拿到的是检索历史而不是 README，
+    # tests/test_prompt_plumbing.py 的 TS6 当场红了。
+    doc_tries_block = ""
+    if docs_tried:
+        lines = [f"  · 「{t.get('query','')[:70]}」→ 最高分 {t.get('最高分')}"
+                 f"{'（疑似手册里没有）' if t.get('疑似没有') else ''}"
+                 for t in docs_tried[-3:]]
+        doc_tries_block = ("已经查过的文档检索：\n" + "\n".join(lines) +
+                           "\n如果上面都是低分，说明手册里【大概没有这个内容】——"
+                           "要么换个更贴近手册术语的说法，要么别再查了。\n")
     prompt = PROMPT.format(
         fix_round=fix_round, max_rounds=max_rounds, reason=reason,
         details=json.dumps(details, ensure_ascii=False)[:600],
-        history_block=hist, fix_hint=(fix_hint or "（无）")[:2500],
+        history_block=hist + doc_tries_block, fix_hint=(fix_hint or "（无）")[:2500],
         window=judge.WINDOW_TARGET,
         actions=actions_txt,
         forensics_seen=fx_seen,
