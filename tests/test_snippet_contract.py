@@ -71,13 +71,18 @@ long_text = _placed(1368, snip + 300)          # 答案在 1368，尾巴超出 S
 tail = "TAIL_BEYOND_SNIPPET"
 long_text = long_text[:snip] + tail + long_text[snip + len(tail):]
 
-_saved = (docs_rag.translate_query, docs_rag.search, docs_rag._index_json)
+_saved = (docs_rag.translate_query, docs_rag.search, docs_rag._index_json, docs_rag.expand_query)
 
 
 async def _ident(q):
     return q
 
+
+async def _no_expand(q, n=3):
+    return [q]            # 多查询（2026-10-07）后 lookup/answer 会先调 expand_query —— 不桩就真调模型
+
 docs_rag.translate_query = _ident
+docs_rag.expand_query = _no_expand
 docs_rag.search = lambda q, k=docs_rag.TOP_K: [_hit(long_text)]
 docs_rag._index_json = lambda: pathlib.Path(__file__)     # 「索引存在」
 out = asyncio.run(docs_rag.lookup("esp32 工作最大电流是多少"))
@@ -117,7 +122,8 @@ try:
     res = asyncio.run(docs_rag.answer("esp32 工作最大电流是多少"))
 finally:
     claude_agent_sdk.ClaudeSDKClient = _old_cli
-    docs_rag.translate_query, docs_rag.search, docs_rag._index_json = _saved
+    (docs_rag.translate_query, docs_rag.search, docs_rag._index_json,
+     docs_rag.expand_query) = _saved
 prompt = seen[0] if seen else ""
 check("answer：抓到了发给模型的 prompt", bool(prompt), True)
 check("answer：第 1368 字符的答案进了 prompt", MUST in prompt, True)

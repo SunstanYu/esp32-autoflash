@@ -507,6 +507,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_judge.py           # 38 条
 .venv/bin/python tests/test_mcp_contract.py    # 21 条
 .venv/bin/python tests/test_memory.py          # 28 条
+.venv/bin/python tests/test_multi_query_contract.py # 52 条
 .venv/bin/python tests/test_nodes.py           # 141 条
 .venv/bin/python tests/test_prompt_plumbing.py # 27 条
 .venv/bin/python tests/test_rag.py             # 17 条

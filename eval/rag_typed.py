@@ -75,9 +75,12 @@ TYPED = [
     TypedCase("v-ambient-temp", "value", "ESP32-S3 ambient operating temperature range",
               ("Ambient T emp", "105 °C"),
               "★ 用户真实提问。真答案在 1.2 Comparison 的型号对比表，分三档"),
-    TypedCase("v-max-current", "value", "ESP32-S3 maximum cumulative IO output current",
+    TypedCase("v-max-current", "value", "ESP32-S3 maximum operating current rating",
               ("Cumulative IO output current", "1500 mA"),
-              "★ 用户真实提问。真答案在 Table 5-1，位于块的第 1368 字符"),
+              "★ 用户真实提问「esp32 工作最大电流是多少」的翻译结果。真答案在 Table 5-1。"
+              "原来写的是 'maximum cumulative IO output current' —— 那是【表格单元格】"
+              "的措辞，是照着 must 串倒写的，不真实：实测它 rank 18，"
+              "而真实用户 query rank 3。自己按答案措辞出题，会把题出难在不真实的方向上。"),
 
     # ── count：数量 ──
     TypedCase("c-mcpwm", "count", "How many MCPWM timers are available",

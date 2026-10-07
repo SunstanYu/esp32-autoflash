@@ -16,6 +16,13 @@
 引用编号是离散的、可核对的 —— 用它做主判据，代价是测不出"引用对了但
 话说错了"。这是刻意的取舍：宁可判据窄一点，也要它确定。
 
+【多查询】（2026-10-07）默认跟生产开关 docs_rag.MULTI_QUERY 走 —— 默认关（用户裁决：
+多查询是负结果不上线），answer() 走单 query，评测不碰 expand_query。
+--multi 作对照：本进程内打开 MULTI_QUERY，answer() 走 expand_query → search_multi → 生成；
+expand_query 换成读 eval/query_variants.json（和检索侧同一份变体，可复现、省 80 次调用），
+search_multi 和生成那一步仍是生产代码原样。缺变体就失败，不静默退回单 query。
+--multi --live-expand 才现调 expand_query（端到端，但变体每次不同）。
+
 【题量与分题型】（2026-10-06 从 18 道扩上来）
 原来只用 rag_corpus 的 18 道，全是 register 类 —— 最容易的一类。
 现在可答题 = rag_corpus + rag_holdout + rag_typed.TYPED，
@@ -43,7 +50,7 @@ import docs_rag                                          # noqa: E402
 from eval.rag_corpus import CASES as REG18, UNANSWERABLE  # noqa: E402
 from eval.rag_holdout import CASES as REG15              # noqa: E402
 from eval.rag_typed import SYMPTOM, TYPED                # noqa: E402
-from eval.run_rag_eval import _contains, _view           # noqa: E402
+from eval.run_rag_eval import _contains, _view, load_variants, missing_variants   # noqa: E402
 
 # (id, 题型, query, must)。register 题没有 kind 字段，统一记为 register
 ANSWERABLE = ([(c.id, "register", c.query, c.must) for c in (*REG18, *REG15)]
@@ -68,6 +75,10 @@ async def main() -> int:
     ap.add_argument("--k", type=int, default=None,
                     help="检索 top-k；不给用 docs_rag.TOP_K。扩 k 的代价在这一层才看得见")
     ap.add_argument("--list", action="store_true", help="只列出要跑的题，不调模型")
+    ap.add_argument("--multi", action="store_true",
+                    help="对照：打开 docs_rag.MULTI_QUERY 走多查询（生产默认关）")
+    ap.add_argument("--live-expand", action="store_true",
+                    help="配合 --multi：现调 expand_query，不读 eval/query_variants.json")
     a = ap.parse_args()
 
     def pick(cid: str) -> bool:
@@ -82,6 +93,28 @@ async def main() -> int:
             print(f"  {kind:<11s}{cid:18s} {q}")
         return 0
 
+    if a.live_expand and not a.multi:
+        print("❌ --live-expand 只在 --multi 下有意义")
+        return 2
+    if a.multi:
+        docs_rag.MULTI_QUERY = True
+    multi = bool(docs_rag.MULTI_QUERY)
+    if multi and not a.live_expand:
+        miss = missing_variants([(c[0], c[2]) for c in ans + una])
+        if miss:
+            print(f"❌ {len(miss)} 道没有可用变体：{miss}\n   先跑 eval/gen_query_variants.py，"
+                  f"或加 --live-expand")
+            return 2
+        store = load_variants()["variants"]
+        by_query = {store[c[0]]["query"]: store[c[0]]["variants"] for c in ans + una}
+
+        async def _cached_expand(query: str, n: int = 3) -> list[str]:
+            return by_query[query]
+        docs_rag.expand_query = _cached_expand
+    src = ("不扩展（单 query）" if not multi
+           else "expand_query 现调" if a.live_expand else "eval/query_variants.json")
+    print(f"  检索：{'多查询（对照）' if multi else '单 query（生产）'}；变体来源：{src}\n")
+
     t0 = time.time()
     rows = []
 
@@ -92,7 +125,7 @@ async def main() -> int:
         refused = not out["能答"]
         rows.append({"id": cid, "类型": "可答", "题型": kind, "能答": out["能答"],
                      "引用": out["引用"], "引用正确": ok_cite,
-                     "误拒": refused, "答案": out["答案"][:200],
+                     "误拒": refused, "答案": out["答案"][:200], "检索变体": out.get("检索变体"),
                      "为什么不能答": out["为什么不能答"][:160]})
         mark = "❌ 误拒" if refused else ("✅" if ok_cite else "⚠️ 答了但引用没指对")
         print(f"  {mark:16s} {kind:<11s}{cid:18s} 引用={out['引用']}")
@@ -105,7 +138,7 @@ async def main() -> int:
         refused = not out["能答"]
         rows.append({"id": cid, "类型": f"不可答-{kind}", "题型": kind, "能答": out["能答"],
                      "引用": out["引用"], "正确拒答": refused,
-                     "答案": out["答案"][:200],
+                     "答案": out["答案"][:200], "检索变体": out.get("检索变体"),
                      "为什么不能答": out["为什么不能答"][:160]})
         mark = "✅ 拒答" if refused else "❌ 幻觉"
         print(f"  {mark:16s} {cid:18s} [{kind}]")
@@ -159,6 +192,7 @@ async def main() -> int:
     out_p = RESULTS / f"gen-{time.strftime('%Y%m%d-%H%M%S')}.json"
     out_p.write_text(json.dumps({
         "SNIPPET_CHARS": docs_rag.SNIPPET_CHARS,
+        "检索": "多查询" if multi else "单query", "变体来源": src,
         "指标": {"误拒": f"{wrong_refuse}/{n_ans}", "引用正确": f"{cite_ok}/{n_ans}",
                  "拒答": f"{refused_ok}/{len(una_rows)}"},
         "按题型": by_kind, "按档位": by_tier,

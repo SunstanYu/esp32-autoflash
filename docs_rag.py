@@ -392,6 +392,49 @@ def search(query: str, k: int = TOP_K) -> list[dict]:
              "text": chunks[i]["text"]} for i in top]
 
 
+# ═══════════════ 多查询：一个问题、几种措辞、各检索一次再合并 ═══════════════
+#
+# 【为什么】同一个块，换措辞分数差很多（2026-10-07 实测，块 = Table 5-1 那块）：
+#     表格单元格措辞 "maximum cumulative IO output current"   语义 0.358  rank 18
+#     章节措辞      "absolute maximum ratings IO output current" 0.546  rank 1
+#     大白话        "how much current can the IO pins sink"      0.565  rank 1
+# 块的主体是散文（免责声明），单元格措辞反而离它最远。不同措辞命中不同的块，
+# 这是语义检索的固有性质，不是 bug —— 多查询是针对它的标准解法。
+#
+# 【为什么拆成一纯一脏】变体生成要调模型（async、花钱、不可复现），
+# 而评测要能离线、可复现地跑。所以：
+#     expand_query  调模型产出变体（脏）  —— 评测用离线存好的变体代替它
+#     search_multi  拿变体去检索、合并（纯）—— 生产和评测【必须是同一个函数】
+# 上一轮的事故就是评测和生产各走一条路（全文 vs 截断），这里结构上堵死。
+def search_multi(queries: list[str], k: int = TOP_K) -> list[dict]:
+    """多个 query 各检索一次（各取 top-k），合并去重后取前 k。同步、无模型调用。
+
+    合并规则（写死；lookup / answer / 评测共用这一个函数，不许各写一套）：
+      · 块的身份 = (source, text)
+      · 同一块被多个 query 命中 → 保留【最高分】那次的 score / 语义 / 关键词
+      · 合并后按分数降序（同分保持首次出现顺序），取前 k
+      · 每个 hit 多两个字段：「查询」= 给出最高分的 query，
+        「命中查询」= 所有召回过它的 query（按 queries 顺序）
+    空串和重复 query 跳过。search_multi([q], k) 与 search(q, k) 逐块一致。
+    """
+    best: dict[tuple[str, str], dict] = {}
+    used: list[str] = []
+    for q in queries:
+        if not q or q in used:
+            continue
+        used.append(q)
+        for h in search(q, k):
+            key = (h["source"], h["text"])
+            cur = best.get(key)
+            if cur is None:
+                best[key] = {**h, "查询": q, "命中查询": [q]}
+                continue
+            cur["命中查询"].append(q)
+            if h["score"] > cur["score"]:
+                cur.update(score=h["score"], 语义=h["语义"], 关键词=h["关键词"], 查询=q)
+    return sorted(best.values(), key=lambda h: -h["score"])[:k]
+
+
 # ═══════════════ 跨语言：中文 query 先翻成英文再检索 ═══════════════
 #
 # 【问题】闭环喂进来的 query 是 s.get("reason")，全中文；而语料 99.9% 英文，
@@ -446,6 +489,98 @@ async def translate_query(query: str) -> str:
         return query          # 翻译是增强，不是依赖；失败就退回原 query
 
 
+# ★ 三个角度写死在 prompt 里，不让模型自由发挥（理由见 search_multi 上方的实测）。
+# 示例【刻意选了评测语料里没有的话题】（封装尺寸）：如果拿「最大电流」那道题的
+# 答案措辞（absolute maximum ratings …）当示例，等于把答案方向喂给模型，评测就测不出真本事。
+_EXPAND_PROMPT = """下面是一个关于 ESP32-S3 的技术问题（可能是中文或英文）。
+把它改写成 {n} 条【英文】检索查询，用于在 ESP32-S3 英文技术手册（datasheet / TRM）里检索。
+{n} 条必须分别是下面这几个角度，按顺序：
+1. 直译：问题本身的忠实英文表述（原文是英文就原样照抄）
+2. 手册措辞：手册里章节标题、表格标题会用的说法
+3. 大白话：工程师口头会怎么问
+示例（只示范角度，和要改写的问题无关）：
+  问题「芯片封装多大」→ ["ESP32-S3 chip package size",
+    "package information QFN package dimensions",
+    "how big is the ESP32-S3 chip physically"]
+要求：保留寄存器名/缩写/型号原样；不要编造手册里的具体数值；
+不要引入原问题没有的技术名词（外设名、协议名、特性名）；
+只输出一个 JSON 字符串数组，不要有别的文字。
+
+问题：{q}"""
+
+_ANGLES = 3          # prompt 里写死的角度数；n 只能截短，不能凭空多要
+
+
+def _parse_variants(text: str) -> list[str]:
+    """从模型输出里抠 JSON 数组。抠不出来返回 []，由调用方降级。"""
+    m = re.search(r"\[.*\]", text, re.S)
+    if not m:
+        return []
+    try:
+        arr = json.loads(m.group(0))
+    except json.JSONDecodeError:
+        return []
+    out: list[str] = []
+    for v in arr if isinstance(arr, list) else []:
+        v = str(v).strip()
+        # 还带中文 = 没翻干净，丢掉这一条（语料 99.9% 英文）
+        if v and not _CJK.search(v) and v not in out:
+            out.append(v)
+    return out
+
+
+async def expand_query(query: str, n: int = _ANGLES) -> list[str]:
+    """一个问题 → 至多 n 条不同角度的英文 query（直译 / 手册措辞 / 大白话）。调模型。
+
+    ★ 独立入口，【不挂在 translate_query 里】：translate_query 对英文直接返回、
+    不调模型，而评测语料全是英文 —— 挂在翻译里，评测永远触发不到扩展。
+    中文进来时这【一次调用】同时完成翻译和扩展。
+    英文进来时原 query 固定放第一条：多查询只在单 query 之上加东西，不把原 query 换掉。
+    任何异常 / 解析失败都降级返回 [query]：多查询是增强，不是依赖。
+    """
+    try:
+        from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
+                                      ClaudeSDKClient, TextBlock)
+        import config
+        texts: list[str] = []
+        async with ClaudeSDKClient(options=ClaudeAgentOptions(
+                allowed_tools=[], model=config.AGENT_MODEL)) as c:
+            await c.query(_EXPAND_PROMPT.format(n=_ANGLES, q=query[:500]))
+            async for m in c.receive_response():
+                if isinstance(m, AssistantMessage):
+                    for b in m.content:
+                        if isinstance(b, TextBlock):
+                            texts.append(b.text)
+        variants = _parse_variants(" ".join(texts))
+        if not _CJK.search(query):
+            # 原 query 顶替第 1 个角度（直译），而不是插在最前面：模型的直译常和原文
+            # 只差大小写/标点，按字符串去重去不掉，插队会把第 3 个角度（大白话）截掉
+            variants = [query] + [v for v in variants[1:] if v != query]
+        return variants[:max(1, n)] or [query]
+    except Exception:
+        return [query]
+
+
+# ★ 多查询生产【不启用】，留作负结果（2026-10-07 用户裁决）。
+# 80 道离线对比（eval/results/merge-ablation-20261007-005148.json）：
+#   held-out 13/15 没过线；不可答题的拒答信号（疑似没有）7/10 → 1/10 ——
+#   多 query 取最高分把不可答题的分数抬过了 LOW_SCORE，拒答几乎失效。
+# 关闭时走原来的单 query 路径（translate_query → search_multi([q])，与 search(q) 逐块一致），
+# 不调 expand_query；search_multi / expand_query / 「检索变体」字段都保留，打开开关即可复测。
+MULTI_QUERY = False
+
+
+async def _retrieval_queries(query: str) -> list[str]:
+    """lookup / answer 共用。开关关闭：单 query（翻译）。
+    开关打开：先扩展；扩展失败时退回翻译，至少保证中文能被翻成英文。"""
+    if not MULTI_QUERY:
+        return [await translate_query(query)]
+    variants = await expand_query(query)
+    if not variants or variants == [query]:
+        variants = [await translate_query(query)]
+    return variants
+
+
 async def lookup(query: str, context: str = "") -> dict:
     """「查文档」动作的入口。返回给修复节点看的摘要。"""
     if not _index_json().exists():
@@ -453,17 +588,21 @@ async def lookup(query: str, context: str = "") -> dict:
             build_index()
         except Exception as e:
             return {"命中数": 0, "摘要": f"（文档索引不可用：{e}）"}
-    q_en = await translate_query(query)
+    variants = await _retrieval_queries(query)
+    q_en = variants[0]       # 「检索用查询」保持字符串（graph.py 当字符串用），全部变体另给
     try:
-        hits = await asyncio.to_thread(search, q_en)
+        hits = await asyncio.to_thread(search_multi, variants)
     except Exception as e:
         return {"命中数": 0, "摘要": f"（检索失败：{e}）"}
 
     parts = []
     for i, h in enumerate(hits, 1):
         parts.append(f"[{i}] 来源 {h['source']}（相关度 {h['score']:.2f}）\n{h['text'][:SNIPPET_CHARS]}")
+    # ⚠ LOW_SCORE 是按【单 query】标定的；多查询取各变体最高分，分数系统性偏高
+    # （u-canfd 不可答题 top1 0.641 → 0.748），「疑似没有」比单 query 时更难触发。
+    # graph 靠这个字段决定要不要提示"手册里可能没有"，阈值本身不在本轮改动范围。
     best = max((h["score"] for h in hits), default=0.0)
-    return {"命中数": len(hits), "查询": query, "检索用查询": q_en,
+    return {"命中数": len(hits), "查询": query, "检索用查询": q_en, "检索变体": variants,
             "最高分": round(best, 3), "疑似没有": best < LOW_SCORE,
             "摘要": "\n\n".join(parts) if parts else "（没有命中相关内容）"}
 
@@ -544,10 +683,11 @@ async def answer(query: str, k: int = TOP_K) -> dict:
                                   ClaudeSDKClient, TextBlock)
     import config
 
-    hits = await asyncio.to_thread(search, await translate_query(query), k)
+    variants = await _retrieval_queries(query)
+    hits = await asyncio.to_thread(search_multi, variants, k)
     if not hits:
         return {"能答": False, "答案": "", "引用": [], "命中": [],
-                "为什么不能答": "检索没有命中任何内容"}
+                "为什么不能答": "检索没有命中任何内容", "检索变体": variants}
 
     chunks = "\n\n".join(
         f"[{i}] （来源 {h['source']}，相关度 {h['score']:.2f}）\n{h['text'][:SNIPPET_CHARS]}"
@@ -565,8 +705,9 @@ async def answer(query: str, k: int = TOP_K) -> dict:
 
     out = _parse_answer(" ".join(texts))
     out["命中"] = [{"编号": i, "source": h["source"], "score": round(h["score"], 3),
-                    "text": h["text"]} for i, h in enumerate(hits, 1)]
+                    "text": h["text"], "查询": h["查询"]} for i, h in enumerate(hits, 1)]
     out["查询"] = query
+    out["检索变体"] = variants
     return out
 
 

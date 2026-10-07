@@ -1,0 +1,645 @@
+{
+  "_说明": "eval/gen_query_variants.py 生成；评测只读。id → {query, variants}",
+  "variants": {
+    "v-max-current": {
+      "query": "ESP32-S3 maximum operating current rating",
+      "variants": [
+        "ESP32-S3 maximum operating current rating",
+        "Absolute Maximum Ratings current consumption table",
+        "what's the max current draw for the ESP32-S3"
+      ]
+    },
+    "v-ambient-temp": {
+      "query": "ESP32-S3 ambient operating temperature range",
+      "variants": [
+        "ESP32-S3 ambient operating temperature range",
+        "recommended operating conditions ambient temperature",
+        "what temperature range can ESP32-S3 operate in"
+      ]
+    },
+    "u-canfd": {
+      "query": "CAN FD bit timing and data phase configuration",
+      "variants": [
+        "CAN FD bit timing and data phase configuration",
+        "ESP32-S3 TWAI/CAN FD nominal bit timing and data phase timing register configuration",
+        "how do you set up CAN FD bit rate switching and data phase timing on the ESP32-S3"
+      ]
+    },
+    "gpio-output": {
+      "query": "How to configure a GPIO pin as output and set its level",
+      "variants": [
+        "How to configure a GPIO pin as output and set its level",
+        "GPIO register configuration output enable and output level set",
+        "how do I set an ESP32-S3 GPIO pin to output mode and drive it high or low"
+      ]
+    },
+    "gpio-interrupt": {
+      "query": "GPIO interrupt type configuration register",
+      "variants": [
+        "GPIO interrupt type configuration register",
+        "GPIO_PIN_INT_TYPE register field register map chapter GPIO interrupt configuration",
+        "how do you set up which GPIO edge triggers an interrupt on ESP32-S3"
+      ]
+    },
+    "wdt-timer": {
+      "query": "Timer group watchdog timer configuration register",
+      "variants": [
+        "Timer group watchdog timer configuration register",
+        "Timer Group (TIMG) watchdog timer configuration register (WDTCONFIG)",
+        "which register sets up the watchdog timer in the timer group"
+      ]
+    },
+    "brownout": {
+      "query": "Brownout detector reset threshold",
+      "variants": [
+        "Brownout detector reset threshold",
+        "Brownout Detector (BOD) threshold configuration register",
+        "at what voltage does ESP32-S3 brown out and reset"
+      ]
+    },
+    "strapping": {
+      "query": "Strapping pins and boot mode selection",
+      "variants": [
+        "Strapping pins and boot mode selection",
+        "ESP32-S3 strapping pins boot mode selection table",
+        "which pins set ESP32-S3 boot mode and what do they need to be during boot"
+      ]
+    },
+    "usb-serial-jtag": {
+      "query": "USB Serial JTAG controller CDC-ACM",
+      "variants": [
+        "USB Serial JTAG controller CDC-ACM",
+        "USB Serial/JTAG Controller (USB_SERIAL_JTAG) chapter register description",
+        "how does the USB serial JTAG thing show up as a CDC-ACM device"
+      ]
+    },
+    "usb-otg": {
+      "query": "USB OTG full-speed peripheral",
+      "variants": [
+        "USB OTG full-speed peripheral",
+        "USB OTG full-speed (FS) controller chapter register description",
+        "how does the ESP32-S3 USB OTG FS port work"
+      ]
+    },
+    "i2c-timing": {
+      "query": "I2C SCL low period timing configuration",
+      "variants": [
+        "I2C SCL low period timing configuration",
+        "I2C Controller SCL Low Period register configuration",
+        "how do I set the SCL low time for I2C on the ESP32-S3"
+      ]
+    },
+    "spi-flash": {
+      "query": "SPI flash memory controller registers",
+      "variants": [
+        "SPI flash memory controller registers",
+        "SPI0/SPI1 Memory SPI Register Summary",
+        "what registers control the SPI flash controller on ESP32-S3"
+      ]
+    },
+    "ledc-pwm": {
+      "query": "LEDC PWM duty cycle configuration",
+      "variants": [
+        "LEDC PWM duty cycle configuration",
+        "LEDC channel duty resolution and duty cycle register configuration",
+        "how do I set PWM duty cycle with LEDC on ESP32-S3"
+      ]
+    },
+    "rmt": {
+      "query": "RMT peripheral for infrared and WS2812 signal generation",
+      "variants": [
+        "RMT peripheral for infrared and WS2812 signal generation",
+        "ESP32-S3 RMT (Remote Control) peripheral transmitter/receiver infrared WS2812 LED driving",
+        "how do I use the RMT module on ESP32-S3 to generate IR and WS2812 signals"
+      ]
+    },
+    "temp-sensor": {
+      "query": "On-chip temperature sensor measurement range and accuracy",
+      "variants": [
+        "On-chip temperature sensor measurement range and accuracy",
+        "Temperature Sensor characteristics measurement range accuracy table",
+        "what's the accuracy and range of the built-in temp sensor on the ESP32-S3"
+      ]
+    },
+    "interrupt-matrix": {
+      "query": "Interrupt matrix peripheral interrupt source mapping",
+      "variants": [
+        "Interrupt matrix peripheral interrupt source mapping",
+        "Interrupt Matrix peripheral interrupt source table CPU interrupt allocation",
+        "how do I figure out which CPU interrupt a given peripheral maps to on the ESP32-S3 interrupt matrix"
+      ]
+    },
+    "psram": {
+      "query": "Octal PSRAM configuration and timing",
+      "variants": [
+        "Octal PSRAM configuration and timing",
+        "ESP32-S3 Octal PSRAM pin configuration and timing parameters",
+        "how do you set up and tune timing for octal PSRAM on the ESP32-S3"
+      ]
+    },
+    "xtal32k": {
+      "query": "32 kHz crystal oscillator configuration",
+      "variants": [
+        "32 kHz crystal oscillator configuration",
+        "32kHz external crystal oscillator XTAL_32K configuration register settings",
+        "how do I set up the 32kHz crystal on the ESP32-S3"
+      ]
+    },
+    "twai": {
+      "query": "TWAI CAN bus bit timing configuration",
+      "variants": [
+        "TWAI CAN bus bit timing configuration",
+        "TWAI Controller bit timing register (BRP, TSEG1, TSEG2, SJW) configuration",
+        "how do I set up TWAI CAN baud rate / bit timing on ESP32-S3"
+      ]
+    },
+    "mcpwm": {
+      "query": "MCPWM dead time generator configuration",
+      "variants": [
+        "MCPWM dead time generator configuration",
+        "MCPWM Dead Time Submodule / Operator register description",
+        "how do I set up dead time on ESP32-S3 MCPWM"
+      ]
+    },
+    "cache": {
+      "query": "Instruction cache and data cache configuration",
+      "variants": [
+        "Instruction cache and data cache configuration",
+        "Cache ICache DCache configuration registers and size settings",
+        "how do I configure the I-cache and D-cache on the ESP32-S3"
+      ]
+    },
+    "uart-baud": {
+      "query": "UART clock divider and baud rate configuration register",
+      "variants": [
+        "UART clock divider and baud rate configuration register",
+        "UART Baud Rate Configuration register (UART_CLKDIV_REG) clock divider",
+        "how do I set up the UART baud rate divider register on the ESP32-S3"
+      ]
+    },
+    "gdma": {
+      "query": "GDMA channel configuration for peripheral DMA transfers",
+      "variants": [
+        "GDMA channel configuration for peripheral DMA transfers",
+        "GDMA channel allocation and configuration registers",
+        "how do I set up a GDMA channel to move data for a peripheral"
+      ]
+    },
+    "aes-accel": {
+      "query": "AES hardware accelerator block mode registers",
+      "variants": [
+        "AES hardware accelerator block mode registers",
+        "AES Accelerator chapter mode registers table",
+        "how do I set AES ECB/CBC/CTR mode in the registers"
+      ]
+    },
+    "efuse": {
+      "query": "eFuse programming and read protection bits",
+      "variants": [
+        "eFuse programming and read protection bits",
+        "eFuse Controller read protection and write protection registers",
+        "how do you lock down or protect eFuse bits from being read or written on ESP32-S3"
+      ]
+    },
+    "ulp": {
+      "query": "ULP coprocessor program memory and wake-up from deep sleep",
+      "variants": [
+        "ULP coprocessor program memory and wake-up from deep sleep",
+        "ULP coprocessor RTC memory ULP program size deep-sleep wakeup",
+        "how much RAM does the ULP have and can it wake the chip from deep sleep"
+      ]
+    },
+    "touch-sensor": {
+      "query": "Touch sensor channel threshold configuration",
+      "variants": [
+        "Touch sensor channel threshold configuration",
+        "Touch Sensor touch channel threshold register configuration",
+        "how do I set the touch threshold for a touch sensor pin on ESP32-S3"
+      ]
+    },
+    "sar-adc": {
+      "query": "SAR ADC attenuation and sampling configuration",
+      "variants": [
+        "SAR ADC attenuation and sampling configuration",
+        "ADC attenuation configuration and sampling rate",
+        "how do you set up ADC attenuation and sampling on the ESP32-S3"
+      ]
+    },
+    "dac": {
+      "query": "DAC output channel configuration",
+      "variants": [
+        "DAC output channel configuration",
+        "DAC channel configuration register description output voltage",
+        "how do you set up and configure the DAC output channels on the ESP32-S3"
+      ]
+    },
+    "pcnt": {
+      "query": "Pulse counter unit configuration and threshold events",
+      "variants": [
+        "Pulse counter unit configuration and threshold events",
+        "PCNT pulse counter unit configuration and watch point / threshold event",
+        "how to set up ESP32-S3 pulse counter unit and trigger on threshold"
+      ]
+    },
+    "systimer": {
+      "query": "System timer alarm configuration",
+      "variants": [
+        "System timer alarm configuration",
+        "System Timer (SYSTIMER) alarm configuration registers",
+        "how do I set up a timer alarm interrupt on ESP32-S3"
+      ]
+    },
+    "i2s": {
+      "query": "I2S peripheral clock and data format configuration",
+      "variants": [
+        "I2S peripheral clock and data format configuration",
+        "I2S controller clock configuration and data format (sample width, channel format)",
+        "how do you set up I2S clock and configure data format on the ESP32-S3"
+      ]
+    },
+    "lcd-cam": {
+      "query": "LCD_CAM peripheral for parallel camera and display interfaces",
+      "variants": [
+        "LCD_CAM peripheral for parallel camera and display interfaces",
+        "LCD_CAM Controller chapter parallel LCD interface and camera interface",
+        "how do I use the ESP32-S3 LCD_CAM peripheral to drive a parallel display or camera"
+      ]
+    },
+    "power-domain": {
+      "query": "Power domain control during light and deep sleep",
+      "variants": [
+        "Power domain control during light and deep sleep",
+        "RTC power domain control light sleep deep sleep configuration",
+        "which power domains stay on or get shut down when ESP32-S3 goes to sleep"
+      ]
+    },
+    "clock-glitch": {
+      "query": "Clock glitch detection and reset",
+      "variants": [
+        "Clock glitch detection and reset",
+        "clock glitch detection reset chapter register description",
+        "what happens when ESP32-S3 detects a clock glitch, does it reset"
+      ]
+    },
+    "rtc-cntl": {
+      "query": "RTC controller sleep and wake source registers",
+      "variants": [
+        "RTC controller sleep and wake source registers",
+        "RTC_CNTL sleep and wakeup source control registers",
+        "which registers control ESP32-S3 RTC sleep and wake sources"
+      ]
+    },
+    "v-flash-clk": {
+      "query": "SPI flash and PSRAM clock frequency options",
+      "variants": [
+        "SPI flash and PSRAM clock frequency options",
+        "ESP32-S3 SPI flash and PSRAM clock speed/frequency configuration",
+        "what clock speeds can I set for flash and PSRAM on ESP32-S3"
+      ]
+    },
+    "v-xtal": {
+      "query": "Main crystal oscillator frequency",
+      "variants": [
+        "Main crystal oscillator frequency",
+        "ESP32-S3 crystal oscillator clock source specifications",
+        "what crystal frequency does the ESP32-S3 run on"
+      ]
+    },
+    "v-rtc-slow": {
+      "query": "RTC slow clock frequency",
+      "variants": [
+        "RTC slow clock frequency",
+        "ESP32-S3 RTC_SLOW_CLK clock sources and frequency characteristics",
+        "how fast does the ESP32-S3 RTC slow clock actually run"
+      ]
+    },
+    "v-uart-baud": {
+      "query": "UART maximum baud rate and clock divider",
+      "variants": [
+        "UART maximum baud rate and clock divider",
+        "UART clock source baud rate configuration and clock divider register",
+        "what's the fastest baud rate UART can do on ESP32-S3 and how is the divider set"
+      ]
+    },
+    "v-i2c-speed": {
+      "query": "I2C maximum bus speed fast mode",
+      "variants": [
+        "I2C maximum bus speed fast mode",
+        "I2C controller fast mode maximum SCL clock frequency specification",
+        "what's the fastest I2C speed ESP32-S3 can do in fast mode"
+      ]
+    },
+    "v-adc-atten": {
+      "query": "ADC input attenuation options and voltage range",
+      "variants": [
+        "ADC input attenuation options and voltage range",
+        "ADC characteristics attenuation settings and full-scale input voltage range table",
+        "what are the ADC attenuation levels on ESP32-S3 and what voltage range can it read"
+      ]
+    },
+    "v-sleep-current": {
+      "query": "Deep-sleep current consumption",
+      "variants": [
+        "Deep-sleep current consumption",
+        "ESP32-S3 Deep-sleep mode current consumption characteristics table",
+        "how much current does ESP32-S3 draw in deep sleep"
+      ]
+    },
+    "v-vdd": {
+      "query": "Operating supply voltage range",
+      "variants": [
+        "Operating supply voltage range",
+        "ESP32-S3 datasheet absolute maximum ratings recommended operating conditions VDD voltage range",
+        "what voltage range does the ESP32-S3 run on"
+      ]
+    },
+    "v-cpu-freq": {
+      "query": "Maximum CPU clock speed",
+      "variants": [
+        "Maximum CPU clock speed",
+        "ESP32-S3 CPU clock frequency specifications",
+        "what's the fastest clock speed the ESP32-S3 CPU can run at"
+      ]
+    },
+    "v-sram": {
+      "query": "Internal SRAM size",
+      "variants": [
+        "Internal SRAM size",
+        "Internal SRAM memory capacity address space",
+        "how much internal SRAM does the ESP32-S3 have"
+      ]
+    },
+    "v-temp-range": {
+      "query": "Operating ambient temperature range",
+      "variants": [
+        "Operating ambient temperature range",
+        "recommended operating conditions ambient temperature TA",
+        "what temperature range can ESP32-S3 operate in"
+      ]
+    },
+    "c-mcpwm": {
+      "query": "How many MCPWM timers are available",
+      "variants": [
+        "How many MCPWM timers are available",
+        "MCPWM timer number of timers",
+        "how many PWM timers does the ESP32-S3 have"
+      ]
+    },
+    "c-pcnt": {
+      "query": "How many pulse counter units",
+      "variants": [
+        "How many pulse counter units",
+        "Pulse Count Controller (PCNT) number of units/channels",
+        "how many PCNT units does the S3 chip have"
+      ]
+    },
+    "c-i2s": {
+      "query": "How many I2S ports",
+      "variants": [
+        "How many I2S ports",
+        "I2S controller number of I2S interfaces peripheral overview",
+        "does ESP32-S3 have 1 or 2 I2S"
+      ]
+    },
+    "c-touch": {
+      "query": "How many touch sensor channels",
+      "variants": [
+        "How many touch sensor channels",
+        "ESP32-S3 touch sensor number of channels GPIO list",
+        "how many touch pins does the ESP32-S3 support"
+      ]
+    },
+    "c-uart": {
+      "query": "How many UART controllers",
+      "variants": [
+        "How many UART controllers",
+        "UART Controller number of UART interfaces",
+        "how many UARTs does the S3 have"
+      ]
+    },
+    "c-ledc": {
+      "query": "How many LEDC PWM channels",
+      "variants": [
+        "How many LEDC PWM channels",
+        "LEDC channels number of channels LED PWM controller",
+        "how many PWM channels does the S3 have"
+      ]
+    },
+    "t-twai": {
+      "query": "What does TWAI stand for",
+      "variants": [
+        "What does TWAI stand for",
+        "TWAI (Two-Wire Automotive Interface) controller overview",
+        "what's TWAI short for on the ESP32-S3"
+      ]
+    },
+    "t-gdma": {
+      "query": "What is GDMA general direct memory access",
+      "variants": [
+        "What is GDMA general direct memory access",
+        "GDMA (General DMA) controller overview chapter",
+        "how does GDMA work on the ESP32-S3"
+      ]
+    },
+    "t-iomux": {
+      "query": "What is the IO MUX function list",
+      "variants": [
+        "What is the IO MUX function list",
+        "IO MUX functions chapter pin list table",
+        "what are all the pin functions on the IO MUX for the S3"
+      ]
+    },
+    "t-strapping": {
+      "query": "What are strapping pins",
+      "variants": [
+        "What are strapping pins",
+        "ESP32-S3 strapping pins description chip boot configuration",
+        "which pins are strapping pins on the ESP32-S3 and what do they do"
+      ]
+    },
+    "t-rtcdomain": {
+      "query": "What is the RTC power domain",
+      "variants": [
+        "What is the RTC power domain",
+        "RTC power domain description",
+        "which parts of the ESP32-S3 stay powered by the RTC domain"
+      ]
+    },
+    "f-secureboot": {
+      "query": "Does the chip support secure boot",
+      "variants": [
+        "Does the chip support secure boot",
+        "ESP32-S3 Secure Boot feature overview chapter",
+        "does ESP32-S3 have secure boot built in"
+      ]
+    },
+    "f-flashenc": {
+      "query": "Does it support flash encryption",
+      "variants": [
+        "Does it support flash encryption",
+        "flash encryption feature support",
+        "can the ESP32-S3 encrypt flash"
+      ]
+    },
+    "f-sha": {
+      "query": "Is there a hardware SHA accelerator",
+      "variants": [
+        "Is there a hardware SHA accelerator",
+        "SHA Accelerator chapter cryptographic hardware acceleration",
+        "does the ESP32-S3 do SHA hashing in hardware"
+      ]
+    },
+    "f-rsa": {
+      "query": "Is there an RSA accelerator",
+      "variants": [
+        "Is there an RSA accelerator",
+        "ESP32-S3 cryptographic/hardware accelerators RSA accelerator",
+        "does ESP32-S3 have hardware RSA support"
+      ]
+    },
+    "f-rng": {
+      "query": "Is there a true random number generator",
+      "variants": [
+        "Is there a true random number generator",
+        "random number generator RNG TRNG true random number generation",
+        "does ESP32-S3 have a hardware RNG"
+      ]
+    },
+    "f-usbhost": {
+      "query": "Does USB OTG support host mode",
+      "variants": [
+        "Does USB OTG support host mode",
+        "USB OTG host mode support",
+        "can ESP32-S3 USB OTG act as a host"
+      ]
+    },
+    "k-gpio-reserved": {
+      "query": "Which GPIO pins are reserved and not recommended for general use",
+      "variants": [
+        "Which GPIO pins are reserved and not recommended for general use",
+        "ESP32-S3 pin list strapping pins restrictions on use",
+        "which ESP32-S3 pins should I avoid using for GPIO"
+      ]
+    },
+    "k-sleep-domain": {
+      "query": "Which power domains stay on during deep sleep",
+      "variants": [
+        "Which power domains stay on during deep sleep",
+        "ESP32-S3 power management power domains deep-sleep mode table",
+        "what parts of the ESP32-S3 still have power in deep sleep"
+      ]
+    },
+    "p-deepsleep": {
+      "query": "How to enter deep sleep mode",
+      "variants": [
+        "How to enter deep sleep mode",
+        "ESP32-S3 deep-sleep mode entry configuration low-power modes",
+        "how do I put the ESP32-S3 into deep sleep"
+      ]
+    },
+    "p-i2c-master": {
+      "query": "I2C master transmit programming example",
+      "variants": [
+        "I2C master transmit programming example",
+        "ESP32-S3 I2C master transmit API reference example code",
+        "how do I write code to send data as I2C master on ESP32-S3"
+      ]
+    },
+    "p-aes": {
+      "query": "AES working mode operation steps",
+      "variants": [
+        "AES working mode operation steps",
+        "AES accelerator operating modes register configuration steps",
+        "how do you actually set up and run AES encryption step by step on the ESP32-S3"
+      ]
+    },
+    "p-efuse": {
+      "query": "eFuse programming procedure",
+      "variants": [
+        "eFuse programming procedure",
+        "eFuse controller programming sequence and burn procedure",
+        "how do you actually burn/program an eFuse on the ESP32-S3"
+      ]
+    },
+    "p-lcdcam": {
+      "query": "LCD_CAM software configuration process",
+      "variants": [
+        "LCD_CAM software configuration process",
+        "LCD_CAM peripheral register configuration programming guide",
+        "how do I set up and configure the LCD_CAM peripheral in software"
+      ]
+    },
+    "u-usb3": {
+      "query": "USB 3.0 SuperSpeed PHY configuration",
+      "variants": [
+        "USB 3.0 SuperSpeed PHY configuration",
+        "USB PHY configuration register description",
+        "how do I set up the USB 3.0 SuperSpeed PHY on the ESP32-S3"
+      ]
+    },
+    "u-stm32": {
+      "query": "STM32 DMA2 stream priority configuration",
+      "variants": [
+        "STM32 DMA2 stream priority configuration",
+        "DMA stream priority level configuration register description",
+        "how do I set the priority of a DMA2 stream on STM32"
+      ]
+    },
+    "u-rp2040": {
+      "query": "RP2040 PIO state machine instruction set",
+      "variants": [
+        "RP2040 PIO state machine instruction set",
+        "RP2040 PIO instruction set summary programmable I/O instructions",
+        "what instructions can the RP2040 PIO state machine actually run"
+      ]
+    },
+    "u-zigbee": {
+      "query": "Zigbee network coordinator commissioning",
+      "variants": [
+        "Zigbee network coordinator commissioning",
+        "Zigbee coordinator network formation and commissioning procedure",
+        "how do I set up the ESP32-S3 as a Zigbee coordinator to commission the network"
+      ]
+    },
+    "s-upload-fail": {
+      "query": "Why does firmware upload keep failing",
+      "variants": [
+        "Why does firmware upload keep failing",
+        "ESP32-S3 serial flashing troubleshooting upload failure",
+        "why does my ESP32-S3 keep failing to flash"
+      ]
+    },
+    "s-garbled": {
+      "query": "Why is the serial output garbled",
+      "variants": [
+        "Why is the serial output garbled",
+        "ESP32-S3 UART baud rate clock source garbled characters troubleshooting",
+        "why does my ESP32-S3 serial monitor show gibberish/garbage text"
+      ]
+    },
+    "s-reboot": {
+      "query": "How to debug a board that keeps rebooting",
+      "variants": [
+        "How to debug a board that keeps rebooting",
+        "ESP32-S3 reset reason and brownout/watchdog reboot troubleshooting",
+        "why does my ESP32-S3 board keep resetting and how do I find out why"
+      ]
+    },
+    "s-wifi": {
+      "query": "Why can't the chip connect to the Wi-Fi AP",
+      "variants": [
+        "Why can't the chip connect to the Wi-Fi AP",
+        "ESP32-S3 Wi-Fi station connection failure troubleshooting",
+        "why won't my ESP32-S3 connect to Wi-Fi"
+      ]
+    },
+    "s-undefined": {
+      "query": "Compiler reports undefined reference error",
+      "variants": [
+        "Compiler reports undefined reference error",
+        "undefined reference to linker error troubleshooting",
+        "why am I getting undefined reference when compiling for ESP32-S3"
+      ]
+    }
+  }
+}
