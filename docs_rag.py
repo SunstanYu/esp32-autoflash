@@ -46,7 +46,16 @@ def _tag() -> str:
     name = EMBED_MODEL.rsplit("/", 1)[-1]
     return f"{name}-{MAX_CHARS}" + ("" if CHUNK_HEADER else "-nohdr")
 
-_SECTION = re.compile(r"^\d+\.\d+(?:\.\d+)*\s", re.MULTILINE)
+# 切点：二级以下章节号（6.5.2 …），或一级章节标题（5 Electrical Characteristics）。
+# ★ 一级标题原来不认，电气特性整章和上一节蓝牙粘在同一块，答案落在第 1368 字符。
+# 一级这条只判【形状】：同一行（[ \t] 不是 \s——\s 会跨行匹配寄存器位图里的 "31\nSENS_…"）、
+# 首字母大写（挡 "3 bits are reserved 0"）、不以页码结尾（那是目录行）。
+# 光凭形状会误伤约 1500 处（引脚表 "57 GND Power"、PIE 伪码、每页页眉），碎块被 _clean
+# 静默扔掉——所以真正切不切由 _structural_chunk 按目录白名单 + 只切首次出现来定。
+_SECTION = re.compile(
+    r"^(?:\d+\.\d+(?:\.\d+)*\s"
+    r"|(?P<chap>\d{1,2}[ \t]+[A-Z](?![^\n]*[ \t]\d{1,4}[ \t]*$)[^\n]*?)[ \t]*$)",
+    re.MULTILINE)
 # ★ 这两个【不是独立参数】，它们被 embedding 模型的 max_seq_length 绑在一起。
 #
 # 2026-10-02 查出来的：all-MiniLM-L6-v2 的上限是 256 token，而块中位 349 token
@@ -61,6 +70,15 @@ _SECTION = re.compile(r"^\d+\.\d+(?:\.\d+)*\s", re.MULTILINE)
 EMBED_MODEL = os.environ.get("ESP_EMBED_MODEL",
                              "sentence-transformers/all-MiniLM-L6-v2")
 MAX_CHARS = int(os.environ.get("ESP_MAX_CHARS", "1500"))
+
+# 送给模型的片段长度。lookup / answer / 评测判据【三处共用这一个值】。
+# ★ 2026-10-06 的事故：评测查 chunk["text"] 全文，而生产只送 text[:900]——
+#   「最大电流」的答案在第 1368 字符，检索排 top1，却被我自己截掉了。
+#   抽成常量，是让「评测看的」和「生产送的」结构上不可能漂移。不要再写死数字。
+# 为什么不是 = MAX_CHARS：续片会补「标题（续）\n」（≤104 字符），deglue 还会插空格，
+# 实测（2026-10-06 改动前索引）2155 块里 837 块超过 1500，最长 1603。取 +200 让它 ≥ 任何块的长度，即整块送出；
+# tests 里有断言 max(len(块)) <= SNIPPET_CHARS，余量不够会报出来而不是静默截断。
+SNIPPET_CHARS = MAX_CHARS + 200
 
 # ★ 长章节被硬切时，给后续每一片补回章节标题。
 #
@@ -200,9 +218,39 @@ def _strip_toc(text: str) -> tuple[str, int]:
     return "\n".join(kept), dropped
 
 
-def _structural_chunk(text: str) -> list[str]:
-    """按章节号分块 —— 一个块 = 一个完整语义单元（一条指令/一个寄存器的定义）。"""
-    starts = [m.start() for m in _SECTION.finditer(text)]
+def _norm_title(s: str) -> str:
+    return re.sub(r"\s+", " ", s.strip())
+
+
+def _toc_chapters(raw: str) -> frozenset[str]:
+    """从【未剔目录的】原文里收集一级目录行，去掉页码 → {"5 Electrical Characteristics", …}。
+
+    正文里的一级标题只有登记在目录里才算切点：目录是 PDF 自己给的章节清单，零误伤。
+    没有目录的 PDF 退化为不切一级标题（= 改动前的行为）。
+    """
+    out = set()
+    for line in raw.splitlines():
+        s = line.strip()
+        if _TOC_TOP.match(s):
+            out.add(_norm_title(re.sub(r"\s\d{1,4}$", "", s)))
+    return frozenset(out)
+
+
+def _structural_chunk(text: str, chapters: frozenset[str] = frozenset()) -> list[str]:
+    """按章节号分块 —— 一个块 = 一个完整语义单元（一条指令/一个寄存器的定义）。
+
+    一级标题要同时满足：在 chapters（目录白名单）里，且是【第一次出现】——
+    datasheet 每页页眉都重复章节名（"5 Electrical Characteristics" 出现 7 次），
+    每次都切会把跨页的表拦腰切断。
+    """
+    starts, seen = [], set()
+    for m in _SECTION.finditer(text):
+        if m.group("chap") is not None:
+            t = _norm_title(m.group("chap"))
+            if t not in chapters or t in seen:
+                continue
+            seen.add(t)
+        starts.append(m.start())
     if not starts:
         return [text]
     out = []
@@ -243,7 +291,7 @@ def build_index(max_pages: int | None = None, force: bool = False) -> dict:
         pages = r.pages if max_pages is None else r.pages[:max_pages]
         raw = "\n".join(p.extract_text() or "" for p in pages)
         clean_text, dropped = _strip_toc(raw)
-        chunks = _clean(_structural_chunk(clean_text))
+        chunks = _clean(_structural_chunk(clean_text, _toc_chapters(raw)))
         for c in chunks:
             all_chunks.append({"source": pdf.name, "text": c})
         stats["来源"][pdf.name] = {
@@ -413,7 +461,7 @@ async def lookup(query: str, context: str = "") -> dict:
 
     parts = []
     for i, h in enumerate(hits, 1):
-        parts.append(f"[{i}] 来源 {h['source']}（相关度 {h['score']:.2f}）\n{h['text'][:900]}")
+        parts.append(f"[{i}] 来源 {h['source']}（相关度 {h['score']:.2f}）\n{h['text'][:SNIPPET_CHARS]}")
     best = max((h["score"] for h in hits), default=0.0)
     return {"命中数": len(hits), "查询": query, "检索用查询": q_en,
             "最高分": round(best, 3), "疑似没有": best < LOW_SCORE,
@@ -502,7 +550,7 @@ async def answer(query: str, k: int = TOP_K) -> dict:
                 "为什么不能答": "检索没有命中任何内容"}
 
     chunks = "\n\n".join(
-        f"[{i}] （来源 {h['source']}，相关度 {h['score']:.2f}）\n{h['text'][:1200]}"
+        f"[{i}] （来源 {h['source']}，相关度 {h['score']:.2f}）\n{h['text'][:SNIPPET_CHARS]}"
         for i, h in enumerate(hits, 1))
 
     texts: list[str] = []

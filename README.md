@@ -510,6 +510,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_nodes.py           # 141 条
 .venv/bin/python tests/test_prompt_plumbing.py # 27 条
 .venv/bin/python tests/test_rag.py             # 17 条
+.venv/bin/python tests/test_snippet_contract.py # 57 条
 .venv/bin/python tests/test_soak_judge.py      # 44 条
 .venv/bin/python tests/test_soak_loop.py       # 71 条
 .venv/bin/python tests/test_soak_report.py     # 34 条

@@ -68,6 +68,16 @@ TYPED = [
               ("512 KB",), "内存预算"),
     TypedCase("v-temp-range", "value", "Operating ambient temperature range",
               ("-40", "105 °C", "85 °C"), "工业级 vs 商业级"),
+    # ★ 下面两道来自 2026-10-06 用户的真实提问，不是从语料倒推出来的。
+    #   must 照抄 PDF 抽取结果：「Ambient T emp」中间有空格（Temp 被拆开了），
+    #   不要"修正"成 Ambient Temp —— 判据大小写不敏感，那样会命中 6 块 ambient temperature。
+    #   两个 must 串各只出现在 1 个块里。
+    TypedCase("v-ambient-temp", "value", "ESP32-S3 ambient operating temperature range",
+              ("Ambient T emp", "105 °C"),
+              "★ 用户真实提问。真答案在 1.2 Comparison 的型号对比表，分三档"),
+    TypedCase("v-max-current", "value", "ESP32-S3 maximum cumulative IO output current",
+              ("Cumulative IO output current", "1500 mA"),
+              "★ 用户真实提问。真答案在 Table 5-1，位于块的第 1368 字符"),
 
     # ── count：数量 ──
     TypedCase("c-mcpwm", "count", "How many MCPWM timers are available",

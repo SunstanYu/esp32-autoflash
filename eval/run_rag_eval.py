@@ -5,9 +5,17 @@
     .venv/bin/python eval/run_rag_eval.py --md       # 输出 markdown
 
 指标：
-  Hit@1 / Hit@3 / Hit@5   —— 前 k 个块里有没有出现该问题的事实串
+  Hit@1 / Hit@3 / Hit@5   —— 前 k 个块【送给模型的那一段】里有没有该问题的事实串
+  Hit@1（全文视角）       —— 旧判据，查整块；只作对照
   MRR                     —— 第一个正确块排在第几（1/rank 的均值）
   语料覆盖                —— 事实串在全库里到底存不存在（跑之前先校验）
+
+★ 判据必须走生产路径：只看 text[:docs_rag.SNIPPET_CHARS]。
+   2026-10-06 的事故：评测查 chunk["text"] 全文，生产只送 text[:900]，
+   「最大电流」的答案在第 1368 字符 —— 检索排 top1，被截掉了，评测却判命中。
+   被测对象和生产路径不是同一个东西，跑一万道也测不出来。
+   长度【只从 docs_rag 读】，不在这里写数字，结构上不可能漂移。
+   生产视角和全文视角之差 = 「检索捞到了但送不到模型」的道数。
 
 ★ 「语料没覆盖」和「检索不准」必须分开报。前者要换文档/补文档，
    后者要改分块或换模型 —— 处置方式完全不同，混在一个数字里就没法行动了。
@@ -43,13 +51,19 @@ def _contains(text: str, must: tuple[str, ...]) -> bool:
     return any(m.lower() in low for m in must)
 
 
-def hit(chunks: list[dict], must: tuple[str, ...]) -> bool:
-    return any(_contains(c["text"], must) for c in chunks)
+def _view(c: dict, full: bool) -> str:
+    """判据看到的文本。默认 = 生产送给模型的那一段；full=True 是旧的全文视角。"""
+    return c["text"] if full else c["text"][:docs_rag.SNIPPET_CHARS]
 
 
-def first_hit_rank(chunks: list[dict], must: tuple[str, ...]) -> int | None:
+def hit(chunks: list[dict], must: tuple[str, ...], full: bool = False) -> bool:
+    return any(_contains(_view(c, full), must) for c in chunks)
+
+
+def first_hit_rank(chunks: list[dict], must: tuple[str, ...],
+                   full: bool = False) -> int | None:
     for i, c in enumerate(chunks, 1):
-        if _contains(c["text"], must):
+        if _contains(_view(c, full), must):
             return i
     return None
 
@@ -88,14 +102,16 @@ def main() -> int:
     for case in live:
         hits = docs_rag.search(case.query, k=a.k)
         r = first_hit_rank(hits, case.must)
+        r_full = first_hit_rank(hits, case.must, full=True)
         ranks.append(1.0 / r if r else 0.0)
         rows.append({"id": case.id, "query": case.query,
-                     "rank": r, "top_score": round(hits[0]["score"], 3) if hits else 0,
+                     "rank": r, "rank_全文": r_full, "top_score": round(hits[0]["score"], 3) if hits else 0,
                      "top_source": hits[0]["source"] if hits else "",
                      "why": case.why})
         mark = "✅" if r and r <= 3 else ("🔸" if r else "❌")
+        cut = "  ✂️ 全文命中但被截掉" if r != r_full else ""
         print(f"  {mark} {case.id:18s} rank={str(r or '未命中'):>6s}  "
-              f"top={rows[-1]['top_score']:.2f}  {case.why}")
+              f"top={rows[-1]['top_score']:.2f}  {case.why}{cut}")
 
     n = len(live)
     m = {
@@ -105,12 +121,20 @@ def main() -> int:
         "Hit@3": sum(1 for r in rows if r["rank"] and r["rank"] <= 3),
         f"Hit@{a.k}": sum(1 for r in rows if r["rank"]),
         "MRR": round(sum(ranks) / n, 3) if n else 0,
+        "Hit@1_全文": sum(1 for r in rows if r["rank_全文"] == 1),
+        f"Hit@{a.k}_全文": sum(1 for r in rows if r["rank_全文"]),
+        "SNIPPET_CHARS": docs_rag.SNIPPET_CHARS,
     }
     print()
+    print(f"  生产视角（只看 text[:{docs_rag.SNIPPET_CHARS}]，主指标）")
     print(f"  Hit@1  {m['Hit@1']}/{n} = {m['Hit@1']/n*100:.0f}%")
     print(f"  Hit@3  {m['Hit@3']}/{n} = {m['Hit@3']/n*100:.0f}%")
     print(f"  Hit@{a.k}  {m[f'Hit@{a.k}']}/{n} = {m[f'Hit@{a.k}']/n*100:.0f}%")
     print(f"  MRR    {m['MRR']}")
+    print(f"  全文视角（旧判据，对照）")
+    print(f"  Hit@1  {m['Hit@1_全文']}/{n}    Hit@{a.k}  {m[f'Hit@{a.k}_全文']}/{n}")
+    print(f"  ★ 截断吃掉：Hit@1 {m['Hit@1_全文'] - m['Hit@1']} 道，"
+          f"Hit@{a.k} {m[f'Hit@{a.k}_全文'] - m[f'Hit@{a.k}']} 道")
 
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = RESULTS / f"rag-{time.strftime('%Y%m%d-%H%M%S')}.json"
