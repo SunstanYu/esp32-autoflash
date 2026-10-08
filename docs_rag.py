@@ -142,6 +142,15 @@ LOW_SCORE = 0.45
 #
 # 对外应报【合并集】的数字：纯向量 27/33 (82%) → 混合 31/33 (94%)。
 # 只报调参集那个 94% 会虚高。
+#
+# ★ 不换 BM25 / RRF（2026-10-08 负结果）。四格离线对照 eval/run_fusion_ablation.py
+#   → eval/results/fusion-ablation-20261008-024137.json，Hit@1/Hit@4/Hit@20（70 道，生产送 TOP_K=4）：
+#     A 现状 加权和 向量+子串   55/66/70     C 三路 RRF（+子串）    52/65/70
+#     B 向量+BM25 RRF          54/63/70     D 向量+BM25 加权和     54/64/69
+#   held-out Hit@1：A 14/15，B/C/D 都是 12/15。
+#   正确拒答（10 道不可答）：A 7、B 3、C 4、D 2。RRF 分数近乎常数，当不了拒答判据；
+#   「拒答走余弦、排序走 RRF」的分叉最好也只有 6/10。
+#   B、D 共同丢的 v-ambient-temp、v-max-current，是 BM25 替换子串造成的，不是融合方式造成的。
 VEC_WEIGHT = 0.75
 KW_WEIGHT = 0.25
 _STOP = {"the", "a", "an", "of", "for", "to", "and", "or", "in", "on", "is",
