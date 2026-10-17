@@ -28,6 +28,8 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
                               ClaudeSDKClient, ClaudeSDKError, ResultMessage,
                               TextBlock)
 
+import cost
+
 import config
 import fixer
 import memory as _memory
@@ -396,6 +398,7 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
 
     texts: list[str] = []
     result_msg: ResultMessage | None = None
+    outcome = "interrupted"      # 成本埋点用；初值不能是 ok，理由见 cost.record
     try:
         async with ClaudeSDKClient(options=_options()) as client:
             await client.query(prompt)
@@ -406,12 +409,17 @@ async def decide(*, fix_round: int, max_rounds: int, reason: str,
                     for b in msg.content:
                         if isinstance(b, TextBlock):
                             texts.append(b.text)
+        outcome = "ok"
     except ClaudeSDKError as e:
+        outcome = f"exception:{type(e).__name__}"
         # SDK 层面挂了。别回退到「改代码」——那会让闭环拿着一个假决策空转。
         err = f"{type(e).__name__}: {e}"
         log(f"    ⚠️ 诊断节点 SDK 异常（基础设施失败）：{err[:140]}")
         return Decision("升级给人", f"基础设施失败：{err[:120]}", "", err,
                         infra_error=err[:300])
+    finally:
+        # 成本埋点：只读 result_msg、绝不抛。finally = 每次调用恰好一条
+        cost.record("diagnose.decide", result_msg, outcome)
 
     # 结构化判据优先于文本特征串（见 fixer.infra_error_from_result 的注释）
     infra = fixer.infra_error_from_result(result_msg)

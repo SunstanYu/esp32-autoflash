@@ -499,6 +499,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_backtrace.py       # 14 条
 .venv/bin/python tests/test_bootinfo.py        # 14 条
 .venv/bin/python tests/test_coredump.py        # 14 条
+.venv/bin/python tests/test_cost.py            # 249 条，成本埋点：cost.py 提取/汇总、七个调用点上报、坏 rm 不影响主流程
 .venv/bin/python tests/test_deglue.py          # 5 条
 .venv/bin/python tests/test_eval_report.py     # 24 条
 .venv/bin/python tests/test_graph.py           # 114 条

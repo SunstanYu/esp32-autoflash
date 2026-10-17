@@ -485,25 +485,39 @@ async def translate_query(query: str) -> str:
     """中文 query → 英文。非中文原样返回；翻译失败也原样返回（降级不报错）。"""
     if not _CJK.search(query):
         return query
+    # 成本埋点（2026-10-16）。import 放函数内、和下面的 SDK import 同风格 ——
+    # 本文件是检索冻结区，改动只许落在三个调用模型的函数体内。
+    # rm 在 _CJK 早退之后才初始化：英文 query 不开会话，也就不记账。
+    # ⚠️ 埋点异常不能靠下面的 except Exception 兜：那会把翻译静默丢掉、退回原 query，
+    # 检索基线被污染而没有报错 —— 所以 cost.record 自己保证绝不抛，且只在 finally 里调。
+    import cost
+    rm = None
+    outcome = "interrupted"
     try:
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
-                                      ClaudeSDKClient, TextBlock)
+                                      ClaudeSDKClient, ResultMessage, TextBlock)
         import config
         texts: list[str] = []
         async with ClaudeSDKClient(options=ClaudeAgentOptions(
                 allowed_tools=[], model=config.AGENT_MODEL)) as c:
             await c.query(_TRANSLATE_PROMPT.format(q=query[:500]))
             async for m in c.receive_response():
+                if isinstance(m, ResultMessage):
+                    rm = m
                 if isinstance(m, AssistantMessage):
                     for b in m.content:
                         if isinstance(b, TextBlock):
                             texts.append(b.text)
         en = " ".join(texts).strip().splitlines()
         en = en[0].strip() if en else ""
+        outcome = "ok"
         # 翻译结果里仍有中文 = 没翻 or 翻了一半，不如用原文
         return en if en and not _CJK.search(en) else query
-    except Exception:
+    except Exception as e:
+        outcome = f"exception:{type(e).__name__}"
         return query          # 翻译是增强，不是依赖；失败就退回原 query
+    finally:
+        cost.record("docs_rag.translate_query", rm, outcome)
 
 
 # ★ 三个角度写死在 prompt 里，不让模型自由发挥（理由见 search_multi 上方的实测）。
@@ -555,15 +569,22 @@ async def expand_query(query: str, n: int = _ANGLES) -> list[str]:
     英文进来时原 query 固定放第一条：多查询只在单 query 之上加东西，不把原 query 换掉。
     任何异常 / 解析失败都降级返回 [query]：多查询是增强，不是依赖。
     """
+    # 成本埋点（2026-10-16），约定同 translate_query：函数内 import，finally 单出口。
+    # MULTI_QUERY 默认关，生产不跑这里 —— 基线里它 0 次是正常的，不是漏埋
+    import cost
+    rm = None
+    outcome = "interrupted"
     try:
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
-                                      ClaudeSDKClient, TextBlock)
+                                      ClaudeSDKClient, ResultMessage, TextBlock)
         import config
         texts: list[str] = []
         async with ClaudeSDKClient(options=ClaudeAgentOptions(
                 allowed_tools=[], model=config.AGENT_MODEL)) as c:
             await c.query(_EXPAND_PROMPT.format(n=_ANGLES, q=query[:500]))
             async for m in c.receive_response():
+                if isinstance(m, ResultMessage):
+                    rm = m
                 if isinstance(m, AssistantMessage):
                     for b in m.content:
                         if isinstance(b, TextBlock):
@@ -573,9 +594,13 @@ async def expand_query(query: str, n: int = _ANGLES) -> list[str]:
             # 原 query 顶替第 1 个角度（直译），而不是插在最前面：模型的直译常和原文
             # 只差大小写/标点，按字符串去重去不掉，插队会把第 3 个角度（大白话）截掉
             variants = [query] + [v for v in variants[1:] if v != query]
+        outcome = "ok"
         return variants[:max(1, n)] or [query]
-    except Exception:
+    except Exception as e:
+        outcome = f"exception:{type(e).__name__}"
         return [query]
+    finally:
+        cost.record("docs_rag.expand_query", rm, outcome)
 
 
 # ★ 多查询生产【不启用】，留作负结果（2026-10-07 用户裁决）。
@@ -697,8 +722,9 @@ def _parse_answer(text: str) -> dict:
 async def answer(query: str, k: int = TOP_K) -> dict:
     """带引用的回答；答不出就拒答。返回结构可被评测机器核对。"""
     from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
-                                  ClaudeSDKClient, TextBlock)
+                                  ClaudeSDKClient, ResultMessage, TextBlock)
     import config
+    import cost          # 成本埋点（2026-10-16），函数内 import 理由同 translate_query
 
     variants = await _retrieval_queries(query)
     hits = await asyncio.to_thread(search_multi, variants, k)
@@ -711,14 +737,24 @@ async def answer(query: str, k: int = TOP_K) -> dict:
         for i, h in enumerate(hits, 1))
 
     texts: list[str] = []
-    async with ClaudeSDKClient(options=ClaudeAgentOptions(
-            allowed_tools=[], model=config.AGENT_MODEL)) as c:
-        await c.query(ANSWER_PROMPT.format(query=query, chunks=chunks))
-        async for msg in c.receive_response():
-            if isinstance(msg, AssistantMessage):
-                for b in msg.content:
-                    if isinstance(b, TextBlock):
-                        texts.append(b.text)
+    # 这里原本没有 try、异常直接外抛，埋点不改这一点：只加 finally、【不加 except】。
+    # 所以异常退出时 outcome 留在初值 "interrupted"（不区分异常类型，但不会误记成 ok）
+    rm = None
+    outcome = "interrupted"
+    try:
+        async with ClaudeSDKClient(options=ClaudeAgentOptions(
+                allowed_tools=[], model=config.AGENT_MODEL)) as c:
+            await c.query(ANSWER_PROMPT.format(query=query, chunks=chunks))
+            async for msg in c.receive_response():
+                if isinstance(msg, ResultMessage):
+                    rm = msg
+                if isinstance(msg, AssistantMessage):
+                    for b in msg.content:
+                        if isinstance(b, TextBlock):
+                            texts.append(b.text)
+        outcome = "ok"
+    finally:
+        cost.record("docs_rag.answer", rm, outcome)
 
     out = _parse_answer(" ".join(texts))
     out["命中"] = [{"编号": i, "source": h["source"], "score": round(h["score"], 3),

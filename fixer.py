@@ -23,6 +23,7 @@ from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
                               TextBlock, ToolUseBlock)
 
 import config
+import cost
 
 # ═══════════════════ 基础设施失败的三道识别 ═══════════════════
 #
@@ -120,10 +121,12 @@ async def probe_model_alive(timeout_s: float = 45.0) -> str:
     代价：一次很小的额外调用，且只在「一个字都没改、前三道都没报」
     这个很窄的区间里才打。一轮 13 个 case 大概触发 2~4 次。
     """
+    # rm / outcome 提到 try 之前：finally 里的成本埋点要读它们（超时时 rm 可能已收到）
+    rm: ResultMessage | None = None
+    outcome = "interrupted"
     try:
         opts = ClaudeAgentOptions(allowed_tools=[], model=config.AGENT_MODEL)
         texts: list[str] = []
-        rm: ResultMessage | None = None
 
         async def _ask() -> None:
             nonlocal rm
@@ -138,10 +141,16 @@ async def probe_model_alive(timeout_s: float = 45.0) -> str:
                                 texts.append(b.text)
 
         await asyncio.wait_for(_ask(), timeout=timeout_s)
+        outcome = "ok"
     except asyncio.TimeoutError:
+        outcome = "timeout"
         return f"探针超时（{timeout_s:.0f}s 内模型没有回应）"
     except ClaudeSDKError as e:
+        outcome = f"exception:{type(e).__name__}"
         return f"探针失败：{type(e).__name__}: {e}"[:300]
+    finally:
+        # 成本埋点（独立 site，不并进 fixer.fix：看得出探针打了几次、花多少）。绝不抛
+        cost.record("fixer.probe_model_alive", rm, outcome)
 
     structured = infra_error_from_result(rm)
     if structured:
@@ -297,6 +306,7 @@ async def fix(fix_hint: str, memory_block: str = "", log=print) -> dict:
     edits: list[dict] = []
     texts: list[str] = []
     result_msg: ResultMessage | None = None
+    outcome = "interrupted"      # 成本埋点用；初值不能是 ok，理由见 cost.record
     try:
         async with ClaudeSDKClient(options=_options()) as client:
             import os as _os
@@ -328,13 +338,19 @@ async def fix(fix_hint: str, memory_block: str = "", log=print) -> dict:
                                     "old": str((block.input or {}).get("old_string", ""))[:400],
                                     "new": str((block.input or {}).get("new_string", ""))[:400],
                                 })
+        outcome = "ok"
     except ClaudeSDKError as e:
+        outcome = f"exception:{type(e).__name__}"
         # ① 最确定的一道：SDK 层面就挂了（连不上、CLI 找不到、进程崩了）。
         # 原来这里不捕获，异常一路抛到 run_eval 的 try，记成「跑挂了」+
         # 行为正确=False —— 同样是把基础设施噪声写进了指标。
         msg = f"{type(e).__name__}: {e}"
         log(f"    ⚠️ SDK 异常（基础设施失败）：{msg[:140]}")
         return {"edits": [], "说明": msg[:800], "基础设施失败": msg[:300]}
+    finally:
+        # 成本埋点：只读 result_msg、绝不抛，不影响上面的返回值。
+        # 放 finally = 每次调用恰好一条，且 rm 在异常前已收到时不会被记成「量不到」
+        cost.record("fixer.fix", result_msg, outcome)
 
     joined = " ".join(texts)
 

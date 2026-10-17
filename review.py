@@ -39,10 +39,12 @@ import json
 import os
 
 import config
+import cost
 import target as _target
 
 from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
-                              ClaudeSDKClient, ClaudeSDKError, TextBlock)
+                              ClaudeSDKClient, ClaudeSDKError, ResultMessage,
+                              TextBlock)
 
 PROMPT = """你在复审一次嵌入式固件的自动化测试。代码判据已经判它【通过】了，
 你的任务是读完整的串口输出，看有没有判据没覆盖到的问题。
@@ -129,18 +131,26 @@ async def review(serial: str, checks: dict, log=print) -> dict:
         serial=serial[-12000:])          # 留尾部：异常通常出现在后面
 
     texts: list[str] = []
+    rm: ResultMessage | None = None      # 只给成本埋点用，复审逻辑不看它
+    outcome = "interrupted"
     try:
         async with ClaudeSDKClient(options=_options()) as client:
             await client.query(prompt)
             async for msg in client.receive_response():
+                if isinstance(msg, ResultMessage):
+                    rm = msg
                 if isinstance(msg, AssistantMessage):
                     for b in msg.content:
                         if isinstance(b, TextBlock):
                             texts.append(b.text)
+        outcome = "ok"
     except ClaudeSDKError as e:
+        outcome = f"exception:{type(e).__name__}"
         # 复审挂了不该让整跑失败 —— 它是增量信息，不是判定依据。
         log(f"   （复审调用失败，跳过：{type(e).__name__}）")
         return {}
+    finally:
+        cost.record("review.review", rm, outcome)     # 绝不抛
 
     r = _parse("\n".join(texts))
     return r
