@@ -27,6 +27,11 @@ class BugCase:
     expect_symptom: str            # 期望出现的现象（人工核对用）
     note: str = ""                 # 额外说明
     enabled: bool = True           # False = 评测发现该注入无效，已停用（保留记录）
+    # ★ 2026-10-18：这道题注入到哪个档案（target.py 的 id）的固件上。
+    # 默认 selftest = sketch/sketch.ino.golden，既有 39 道全是它，语义不变。
+    # run_eval.py 只跑 target == 当前档案 的 case —— 注入点在别的固件里，
+    # 跨档案跑只会得到「注入点匹配 0 次」的报错，或更糟：打到一个碰巧也匹配的文件上。
+    target: str = "selftest"
 
 
 # ─────────────────────────────── 一、编译类（基线，应 100% 修好）
@@ -297,5 +302,45 @@ BEHAVIOR_VARIANTS = [
 
 _RAW.extend(NULL_DEREF_VARIANTS + OOB_VARIANTS + DIV_ZERO_VARIANTS +
             COMPILE_VARIANTS + BEHAVIOR_VARIANTS)
+
+# ── 外设组（2026-10-18）：注入到 starved-logger 真实固件 ──────────
+#
+# 【为什么要这一组】此前 39 道全打在 selftest 占位固件上 —— 一个纯软件的
+# 滑动窗口统计器，没有任何外设。所以它们的修复【结构上不可能】需要手册事实，
+# 「查文档」历史 0 次被选、translate_query 成本 0，都不是采样没碰上。
+# 要回答「查文档路径占多少成本」，题目本身得长在外设配置上。
+#
+# 【为什么偏偏是 ADC 衰减】这是 starved-logger 里唯一一个「常数写错 → 读数离谱
+# → 撞判据」且修复所需事实在手册表格里的地方（计划 §3.1 三个候选的比较）。
+#
+# 【症状只在 starved-logger 档案的判据下看得见】判据是 target.py 里
+# STARVED_LOGGER 的 raw_max / battery 带，且要求台面接线（见 note）。
+# 不接线这道题是无效题，所以上真机前有 G0 闸门（金固件 ×2 PASS + 注入版实证）。
+PERIPHERAL = [
+    BugCase("p01-adc-atten-0db", "behavior", "外设：ADC 衰减档位写错（两路都设 0 dB，量程只有 ~1.1 V）",
+            "  analogSetPinAttenuation(sensor2Pin, ADC_11db);\n"
+            "  analogSetPinAttenuation(batteryAdcPin, ADC_11db);",
+            "  analogSetPinAttenuation(sensor2Pin, ADC_0db);\n"
+            "  analogSetPinAttenuation(batteryAdcPin, ADC_0db);",
+            "PASS", "[BAT] RAW=4095 Vbat=9.900 V 恒定；judge「数值越界：raw=4095 > 上限 4000；battery=10 > 上限 …」",
+            target="starved-logger",
+            note="依据的手册事实：TRM 39.3.5（衰减系数 0 dB k≈100% → 满量程 = Vref ≈1100 mV；"
+                 "12 dB k≈25%）与 datasheet 5.5 Table 5-6（ATTEN0 有效量程 0~850 mV，"
+                 "ATTEN3 0~2900 mV）。分压后 ≈2 V 的输入在 0 dB 下饱和 → raw=4095 → "
+                 "代码按 3.3 V 满量程换算 → 9.9 V。"
+                 "两行同改：只改电池那行的话，旁边 sensor2Pin 还是 ADC_11db，"
+                 "不对称就把答案送出去了；两行一致地错，源码里就没有可照抄的对照答案。"
+                 "台面前提：A2 经 200k/100k 分压接 3.3 V < Vs ≤ 8.7 V（推荐 4×AA）、"
+                 "GPIO5 接 GND（否则可能进 display 模式）、共地。不接线时悬空引脚在 0 dB 下"
+                 "可能落进判据带而金固件失败 —— 比 b04 更糟的无效题，所以 G0 是闸门。"
+                 "为什么不选 6 dB：Vs<4.7 V 时读数落回判据带内、症状消失，依赖电池电压；"
+                 "0 dB 对任何 Vs>3.3 V 都饱和成同一个数，符合「持续、不依赖环境」。"
+                 "为什么读数偏高而不是偏低：偏低会撞固件的低电量永久深睡（A5 历史 bug），把板子睡死。"
+                 "判别式是 raw_max=4000：缩放换算常数的假修复能把电压压进带内，但 raw 仍是 4095。"
+                 "最终是否修对以 diff 为准（电池那行回到 ADC_11db；sensor2Pin 留 0 dB 也算合法，它没有判据）。"
+                 "口径：修复所需事实在手册里、源码里没有对照答案；模型也可能凭训练知识直接改对，"
+                 "那是实验要测的，不是题目失效。「症状撞判据」以 G0 注入版实录为证，不以推演为证。"),
+]
+_RAW.extend(PERIPHERAL)
 ALL = [c for c in _RAW if c.enabled]
 DISABLED = [c for c in _RAW if not c.enabled]

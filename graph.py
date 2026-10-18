@@ -165,9 +165,21 @@ async def n_flash(s: S) -> dict:
     return out
 
 
+def _default_serial_s() -> int:
+    """读串口的默认采集秒数，来自档案的 serial_read_s。
+
+    ★ 2026-10-18。原来是两处写死的 `or 10`（这里和下面「再采数据」的翻倍起点）。
+    starved-logger 的 `[BAT]` 在唤醒 20 s 后才打印，10 s 窗口永远看不到判据行。
+    getattr 兜底 10：档案字段缺了也和改动前逐字等价。
+    运行时读 target.current()，不在 import 时冻结 —— 测试切档案能直接生效。
+    """
+    import target as _tgt
+    return int(getattr(_tgt.current(), "serial_read_s", 10))
+
+
 async def n_read_serial(s: S) -> dict:
     _log("\n[read_serial] 立刻读串口（抓启动日志）…")
-    dur = int(s.get("serial_duration") or 10)
+    dur = int(s.get("serial_duration") or _default_serial_s())
     r = await _mcp.read_serial(duration=dur)
     # 把编译产物路径传给判定层 —— backtrace 解析需要 .elf
     # ★ B1：把端口和 .elf 一并传下去 —— 串口拿不到 backtrace 时，
@@ -356,7 +368,7 @@ async def n_diagnose(s: S) -> dict:
     # 这个功能从来没接通过，每次都是默认 10 秒。
     # 模型选「再采数据」的理由通常就是「输出可能被截断」，而它恰恰调不长。
     if d.action == "再采数据":
-        cur = int(s.get("serial_duration") or 10)
+        cur = int(s.get("serial_duration") or _default_serial_s())
         ret["serial_duration"] = min(cur * 2, 60)   # 翻倍，上限 60s
         _log(f"    [再采数据] 采集时长 {cur}s → {ret['serial_duration']}s")
     if d.infra_error:

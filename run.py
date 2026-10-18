@@ -49,6 +49,9 @@ async def run_graph(app, init: dict, config: dict) -> tuple[dict, dict]:
 
 def build_record(final: dict, elapsed: float, run_id: str, cost_section: dict) -> dict:
     """runs/<run_id>.json 的内容。cost 段是 2026-10-16 新增的键，既有键一个不动。"""
+    # 函数内 import 且换名：本文件的 run_graph 有个叫 config 的参数（LangGraph 配置 dict），
+    # 顶层 import config 会和它同名、读起来像同一个东西；改动也只限 build_record 一处。
+    import config as _cfg
     return {
         "run_id": run_id,
         "outcome": final.get("outcome"),
@@ -63,6 +66,10 @@ def build_record(final: dict, elapsed: float, run_id: str, cost_section: dict) -
         # ★ 成本：只进 runs/，不进 State / rounds —— 不会被 memory 带进下一轮 prompt，
         # 也不会被 run_eval.py 抄进 eval 结果（eval/ 口径冻结）
         "cost": cost_section,
+        # ★ 2026-10-18：本次 run 的 per-site 模型覆盖（ESP32_AUTOFLASH_MODEL_MAP 解析结果）。
+        # 空 dict = 七处全走 AGENT_MODEL。让 run 自述属于哪个实验组，
+        # 不必只靠 run_id 前缀 + cost.events 里的模型 id 反推。拷一份，不引用模块全局。
+        "model_map": dict(_cfg.MODEL_BY_SITE),
     }
 
 

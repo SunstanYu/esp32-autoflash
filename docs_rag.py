@@ -499,7 +499,7 @@ async def translate_query(query: str) -> str:
         import config
         texts: list[str] = []
         async with ClaudeSDKClient(options=ClaudeAgentOptions(
-                allowed_tools=[], model=config.AGENT_MODEL)) as c:
+                allowed_tools=[], model=config.model_for("docs_rag.translate_query"))) as c:
             await c.query(_TRANSLATE_PROMPT.format(q=query[:500]))
             async for m in c.receive_response():
                 if isinstance(m, ResultMessage):
@@ -580,7 +580,7 @@ async def expand_query(query: str, n: int = _ANGLES) -> list[str]:
         import config
         texts: list[str] = []
         async with ClaudeSDKClient(options=ClaudeAgentOptions(
-                allowed_tools=[], model=config.AGENT_MODEL)) as c:
+                allowed_tools=[], model=config.model_for("docs_rag.expand_query"))) as c:
             await c.query(_EXPAND_PROMPT.format(n=_ANGLES, q=query[:500]))
             async for m in c.receive_response():
                 if isinstance(m, ResultMessage):
@@ -743,7 +743,7 @@ async def answer(query: str, k: int = TOP_K) -> dict:
     outcome = "interrupted"
     try:
         async with ClaudeSDKClient(options=ClaudeAgentOptions(
-                allowed_tools=[], model=config.AGENT_MODEL)) as c:
+                allowed_tools=[], model=config.model_for("docs_rag.answer"))) as c:
             await c.query(ANSWER_PROMPT.format(query=query, chunks=chunks))
             async for msg in c.receive_response():
                 if isinstance(msg, ResultMessage):

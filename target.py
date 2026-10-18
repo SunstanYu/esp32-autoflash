@@ -104,6 +104,15 @@ class Target:
     docs: tuple[str, ...] = ()
     notes: str = ""
 
+    # ★ 2026-10-18：读串口采多少秒（graph.n_read_serial 的默认值）。
+    #
+    # 原来是 graph.py 里写死的 `or 10`。对占位固件够了（BOOT_OK/STATS 一秒内就有），
+    # 但 starved-logger 的 `[BAT]` 在唤醒 【20 秒后】才打印（AWAKE_DURATION_MS=20000），
+    # 10 秒窗口永远看不到判据行 —— 档案的数值判据声明了也等于没执行。
+    # 不复用 boot_window_s：它的语义是「启动窗口」，而且没有任何代码读它，
+    # 借它的名字会让人以为它一直在生效。默认 10 = 改动前的行为，逐字等价。
+    serial_read_s: int = 10
+
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -208,6 +217,18 @@ AVGMETER = Target(
 _DEFAULT_BUILD_DIR = os.path.join(
     os.path.expanduser("~"), ".cache", "esp32-autoflash", "spdl_build", "spdl_build")
 
+# ★★ G0 占位 —— 待 lead 跑完 G0 闸门后按实测改写，【不是】最终判据。
+#
+# 计划 §3.1：battery 带按金固件实测 Vbat_g0 取 [0.8×, 1.2×]，不按电池标称推
+# （代码用 3.3 V 当满量程、实际约 3.1 V，读数高估约 6%，再加 S3 ADC 逐片偏差）。
+# 在实测之前先放一条宽带 [1.0, 9.0]：只卡 raw_max，不卡电压 —— G0 要先采到
+# 串口文本才能定带子（先有鸡还是先有蛋，计划 §5 ①）。
+# 宽带下 0 dB 注入版（9.9 V）照样越上限；但悬空引脚（≈1.36 V）也会 PASS，
+# 所以【这个占位值不许拿去跑 p01 的闭环】，G0 的过线条件另有 raw<4000、
+# 两次 Vbat 差 <5%、含 logger mode 行。
+_BATTERY_BAND_V = (1.0, 9.0)     # TODO(G0)：改成 (0.8×Vbat_g0, 1.2×Vbat_g0)，并确认 9.9 不在带内
+_BATTERY_BAND_PENDING_G0 = True   # G0 填完后改成 False
+
 STARVED_LOGGER = Target(
     id="starved-logger",
     display_name="低功耗农业环境监测节点（Starved Power Data Logger）",
@@ -220,11 +241,27 @@ STARVED_LOGGER = Target(
     allow_root=os.path.dirname(os.environ.get("STARVED_BUILD_DIR", _DEFAULT_BUILD_DIR)),
     board="adafruit_feather_esp32s3_nopsram",
     expect_keywords=("[MODE]", "[BAT]"),
-    stats_re=re.compile(r"moisture=(?P<moisture>-?\d+).*?battery_mv=(?P<battery>\d+)"),
+    # ★ 2026-10-18 重写判据。原判据 `moisture=…battery_mv=` 在真机上【一次都没匹配过】：
+    #   · 固件没有这样的行 —— 记录行字段叫 voltage_mv=，而且每 50 个样本才写一条
+    #     （logger 模式一次唤醒一个样本 → 25 分钟一条），判定窗口里根本等不到
+    #   · 于是 judge 永远走「stats_re 解析不出数值」→ AUTO_FIX，金固件也过不了
+    # 改成每次唤醒必出的那一行：`[BAT] RAW=2795 Vbat=6.756 V`（main.cpp getBatteryMv()）。
+    # 单位跟固件打印走，battery 是【伏】，不再是毫伏。
+    stats_re=re.compile(r"\[BAT\] RAW=(?P<raw>\d+) Vbat=(?P<battery>[\d.]+) V"),
     # 键名必须是「<stats_re 里的组名>_min/_max/_range」——
     # 原来写的是 battery_mv_range，而组名是 battery，声明了等于没执行。
-    numeric_checks={"battery_min": 3000, "battery_max": 7000},
+    #
+    # raw_max 才是「修对了」的判别式（计划 §3.1，reviewer Q1）：ADC 衰减注错成 0 dB 后
+    # raw 饱和在 4095。任何按比例缩放换算常数的假修复（改分压比、改 ADC_VREF、
+    # 在 getBatteryMv() 里乘系数或 clamp）都能把电压压进带内，但 raw 仍是 4095 → 红。
+    # battery 带只负责挡「读数离谱」，不承担判别修复。
+    numeric_checks={"raw_max": 4000,
+                    "battery_min": _BATTERY_BAND_V[0], "battery_max": _BATTERY_BAND_V[1]},
     boot_window_s=3.0,
+    # [BAT] 在唤醒 20 s 后才打印；30 s 覆盖「启动 → 20 s → [BAT] → 入睡」一个完整周期。
+    serial_read_s=30,
+    # 只进 review.review 的 prompt（台面事实），不进诊断 prompt —— 不构成「去查衰减」的诱导。
+    hardware_present=("A2: battery pack via 200k/100k divider",),
     docs=("README.md",),
     sleeps_by_design=True,        # logger 模式醒 20s 睡 10s
     source_root="/Users/yujincheng/code/Starved_Power_Data_Logger",

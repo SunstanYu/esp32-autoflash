@@ -125,7 +125,7 @@ async def probe_model_alive(timeout_s: float = 45.0) -> str:
     rm: ResultMessage | None = None
     outcome = "interrupted"
     try:
-        opts = ClaudeAgentOptions(allowed_tools=[], model=config.AGENT_MODEL)
+        opts = ClaudeAgentOptions(allowed_tools=[], model=config.model_for("fixer.probe_model_alive"))
         texts: list[str] = []
 
         async def _ask() -> None:
@@ -289,7 +289,7 @@ def _options() -> ClaudeAgentOptions:
         permission_mode="default",
         hooks={"PreToolUse": [HookMatcher(matcher="Edit|Write",
                                           hooks=[_guard_protected])]},
-        model=config.AGENT_MODEL,
+        model=config.model_for("fixer.fix"),
     )
 
 

@@ -31,6 +31,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+# 测试接缝：设成 tmp 目录即可不读真实 runs/（被 gitignore，换机器就变）。
+# None = 调用时取 ROOT/"runs" —— 运行时求值，所以 monkeypatch ROOT 同样生效。
+RUNS: Path | None = None
 
 ALL_ACTIONS = {"改代码", "再采数据", "查文档", "重烧一次", "升级给人"}
 
@@ -42,7 +45,17 @@ RULES = {
     "崩溃关键字": ({"改代码", "再采数据", "查文档"},    {"重烧一次"}),
     "复位环":    ({"改代码", "再采数据"},              {"重烧一次", "查文档"}),
     "缺少期望关键字": ({"改代码", "再采数据"},          {"重烧一次", "查文档"}),
-    "数值判定失败": ({"改代码", "再采数据"},            {"重烧一次"}),
+    # ★ 2026-10-18：两行都把「查文档」放进可接受集，并新增「数值越界」键。
+    # 原表写于语料只有 selftest 的时期，隐含假设「数值不对 = 统计逻辑写错 = 手册无用」。
+    # 换成有外设的档案后，数值不对的一大类原因是【外设配置常数】（ADC 衰减、分辨率、
+    # 参考电压）—— 那恰恰是手册回答的问题。移进可接受集不是奖励它，是停止无端惩罚它；
+    # 「重烧一次」仍是明显误选（读数错不是烧录没生效）。
+    # 「数值越界」是 judge 通用分支（非 selftest 档案，如 starved-logger）的失败文案，
+    # 不加这个键，那类决策全落「未归类」，连中间地带都不算。
+    # 对历史口径零影响：40 份 eval-* 记录里「查文档」0 次、「数值越界」0 次
+    # （改前改后 decision_eval 输出逐字相同，见计划 A4）。
+    "数值判定失败": ({"改代码", "再采数据", "查文档"},   {"重烧一次"}),
+    "数值越界":    ({"改代码", "再采数据", "查文档"},   {"重烧一次"}),
     "归因不明":  ({"改代码", "再采数据", "升级给人"},   {"重烧一次"}),
     "连接类":    ({"重烧一次", "升级给人"},             {"改代码", "查文档"}),
 }
@@ -90,10 +103,21 @@ def evaluate(run_files: list[Path]) -> dict:
             "动作使用": used}
 
 
-def main() -> int:
-    files = sorted((ROOT / "runs").glob("eval-*.json"))
+# 默认只计 eval-* —— 历史口径（36/36）就是这个集合。本轮对照实验的 run 用
+# cmp-base- / cmp-haiku- / lookup- 前缀落盘，不覆盖历史 eval-<case>.json，
+# 也不会被默认集合悄悄卷进来；要计分就 --glob 显式指定。
+DEFAULT_GLOB = "eval-*.json"
+
+
+def main(argv: list[str] | None = None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--glob", default=DEFAULT_GLOB,
+                    help=f"runs/ 下按此模式选记录，默认 {DEFAULT_GLOB!r}")
+    a = ap.parse_args(argv)
+    files = sorted((RUNS or ROOT / "runs").glob(a.glob))
     if not files:
-        print("runs/ 下没有评测记录"); return 1
+        print(f"runs/ 下没有匹配 {a.glob!r} 的评测记录"); return 1
     r = evaluate(files)
 
     n = r["总决策数"]
@@ -129,7 +153,8 @@ def main() -> int:
         bar = "█" * min(k, 20)
         flag = "" if k else "   ← 从未被选择"
         print(f"    {a_:8s} {k:>3}  {bar}{flag}")
-    never = [a_ for a_ in ALL_ACTIONS if not used.get(a_)]
+    # sorted：原来按 set 迭代顺序打印，受 PYTHONHASHSEED 影响，同一份数据两次跑输出不同（2026-10-18 改）
+    never = sorted(a_ for a_ in ALL_ACTIONS if not used.get(a_))
     if never:
         print(f"\n  ⚠️ {len(never)} 个动作从未被选择：{never}")
         print("     这些是【存在但未被验证】的代码路径。")

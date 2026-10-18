@@ -84,6 +84,7 @@ def main() -> int:
     want_unit = "--live" not in args or "--all" in args
 
     env = {**os.environ, **HERMETIC}
+    env.pop("ESP32_AUTOFLASH_MODEL_MAP", None)   # per-site 覆盖不继承终端：默认等价那组才测得准
     if want_live:
         env["ESP32_AUTOFLASH_LIVE"] = "1"
 

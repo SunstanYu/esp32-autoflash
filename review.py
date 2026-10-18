@@ -92,7 +92,7 @@ def _options() -> ClaudeAgentOptions:
     return ClaudeAgentOptions(cwd=config.PROJECT_ROOT,
                               tools=[],            # ★ 能力边界在这一行
                               allowed_tools=[],
-                              model=config.AGENT_MODEL)
+                              model=config.model_for("review.review"))
 
 
 def enabled() -> bool:

@@ -39,23 +39,84 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "eval"))
 
 import config                                    # noqa: E402
+import target as _target                         # noqa: E402
 from corpus import ALL, BugCase                  # noqa: E402
 
-SKETCH = ROOT / "sketch" / "sketch.ino"
-GOLDEN = ROOT / "sketch" / "sketch.ino.golden"
+
+def sketch_paths(t) -> tuple[Path, Path]:
+    """(SKETCH, GOLDEN)：注入写到哪、从哪还原。
+
+    ★ 2026-10-18。原来写死 sketch/ —— 换档案后注入仍打在占位固件上，
+    而闭环编的是另一个工程，等于注了个寂寞（还会白跑一整轮）。
+
+    · 有 source_root 的档案（PlatformIO 工程，如 starved-logger）：
+      GOLDEN = <source_root>/src/main.cpp，SKETCH = <sketch_dir>/<basename>.ino。
+      还原就是 copy(main.cpp → .ino)，和 target.sync_pio_project 对入口文件做的事相同；
+      其余 .cpp/.h 不动。【绝不写回 source_root】—— 真实仓库一个字节都不碰。
+    · 其余（selftest）：保持原样，sketch/sketch.ino(.golden)，逐字等价。
+    """
+    if t.source_root:
+        d = Path(t.sketch_dir)
+        return d / f"{d.name}.ino", Path(t.source_root) / "src" / "main.cpp"
+    return ROOT / "sketch" / "sketch.ino", ROOT / "sketch" / "sketch.ino.golden"
+
+
+TARGET = _target.current()
+SKETCH, GOLDEN = sketch_paths(TARGET)
 EVAL_RUNS = ROOT / "eval" / "results"
+# ★ 默认 eval- 保持现行为。对照实验用 cmp-base- / cmp-haiku- / lookup- 前缀：
+# run_id 就是 runs/<run_id>.json 的文件名，同名重跑会【覆盖】历史基线记录
+# （例如成本基线唯一的样本 eval-r01-null-deref.json）。
+DEFAULT_RUN_ID_PREFIX = "eval-"
 
 
-def restore_golden() -> None:
-    shutil.copy(GOLDEN, SKETCH)
+def select_cases(cases: list[BugCase], target_id: str,
+                 only: list[str] | None = None, category: str | None = None) -> list[BugCase]:
+    """选出要跑的 case：先按档案过滤（BugCase.target），再按 --category / --only（前缀匹配，规则不变）。
+
+    不过滤的话：selftest 下跑 p01 → 在 sketch.ino.golden 里找 ADC 那两行 → 匹配 0 次报错；
+    starved-logger 下跑 30 道 selftest 题 → 同样全部匹配 0 次。报错是好的，
+    但一批 30 个红叉会把「档案选错了」伪装成「语料坏了」。
+    """
+    out = [c for c in cases if c.target == target_id]
+    if category:
+        out = [c for c in out if c.category == category]
+    if only:
+        out = [c for c in out if any(c.id.startswith(p) for p in only)]
+    return out
 
 
-def inject(case: BugCase) -> None:
+def run_id_for(case: BugCase, prefix: str = DEFAULT_RUN_ID_PREFIX) -> str:
+    return f"{prefix}{case.id}"
+
+
+def g0_block(t, dry: bool) -> str:
+    """G0 闸门没过就拒绝真跑 starved-logger。返回拒绝原因；空串 = 放行。
+
+    ★ 让 target._BATTERY_BAND_PENDING_G0 真的被执行，而不只是一句声明。
+    占位带 [1.0, 9.0] 下悬空引脚（≈1.36 V）也会 PASS —— 忘了先跑 G0、
+    直接跑 p01，会产出一道「金固件也会过、注入版也可能过」的无效题，
+    而且要花一次闭环的钱才发现。--dry 只编译，不看判据，不拦。
+    """
+    import target as _t
+    if dry or t.id != "starved-logger" or not getattr(_t, "_BATTERY_BAND_PENDING_G0", False):
+        return ""
+    return ("starved-logger 的 battery 判据还是 G0 占位带 "
+            f"{_t._BATTERY_BAND_V}（悬空引脚也会 PASS）。先跑 G0 闸门（计划 §3.1 / §5），"
+            "按金固件实测 Vbat 填 target._BATTERY_BAND_V 并把 _BATTERY_BAND_PENDING_G0 改成 False。")
+
+
+# sketch= / golden= 只给测试指向 tmp 目录用；不传就读模块全局 SKETCH / GOLDEN（调用点不变）。
+def restore_golden(sketch: Path | None = None, golden: Path | None = None) -> None:
+    shutil.copy(golden or GOLDEN, sketch or SKETCH)
+
+
+def inject(case: BugCase, sketch: Path | None = None, golden: Path | None = None) -> None:
     """把 golden 的某处替换成 bug 版。匹配不到直接报错，不静默跳过。"""
-    src = GOLDEN.read_text(encoding="utf-8")
+    src = (golden or GOLDEN).read_text(encoding="utf-8")
     if src.count(case.old) != 1:
         raise RuntimeError(f"{case.id}: 注入点匹配 {src.count(case.old)} 次（应为 1）")
-    SKETCH.write_text(src.replace(case.old, case.new, 1), encoding="utf-8")
+    (sketch or SKETCH).write_text(src.replace(case.old, case.new, 1), encoding="utf-8")
 
 
 def reset_budget() -> None:
@@ -82,7 +143,8 @@ def diff_vs_golden() -> dict:
             "与golden相同": now.strip() == gold.strip()}
 
 
-async def run_one(case: BugCase, max_rounds: int, dry: bool) -> dict:
+async def run_one(case: BugCase, max_rounds: int, dry: bool,
+                  run_id_prefix: str = DEFAULT_RUN_ID_PREFIX) -> dict:
     print(f"\n{'='*70}\n▶ {case.id}  [{case.category}]  {case.desc}")
     print(f"  期望 outcome={case.expect} | 期望现象：{case.expect_symptom}")
     restore_golden()
@@ -105,7 +167,7 @@ async def run_one(case: BugCase, max_rounds: int, dry: bool) -> dict:
         return rec
 
     # 真跑闭环（子进程跑，避免 MCP 连接/全局状态在 case 之间串味）
-    run_id = f"eval-{case.id}"
+    run_id = run_id_for(case, run_id_prefix)
     proc = subprocess.run(
         [str(ROOT / ".venv" / "bin" / "python"), str(ROOT / "run.py"),
          "--run-id", run_id, "--max-rounds", str(max_rounds)],
@@ -160,6 +222,20 @@ async def run_one(case: BugCase, max_rounds: int, dry: bool) -> dict:
     return rec
 
 
+def preflight_models() -> list[str]:
+    """起飞前要探的模型：AGENT_MODEL ∪ per-site 覆盖里出现的模型。
+
+    ★ 2026-10-18。路由组把 diagnose.decide 换成 haiku 时，只探 sonnet 的话
+    别名不通要到第一个诊断节点才炸 —— 那时已经编译、烧录过一次，白烧板子。
+    AGENT_MODEL 排第一，不设覆盖时列表就是 [AGENT_MODEL]，与改动前同一次调用。
+    """
+    out = [config.AGENT_MODEL]
+    for m in config.MODEL_BY_SITE.values():
+        if m not in out:
+            out.append(m)
+    return out
+
+
 async def preflight() -> str:
     """起飞前检查：模型调不调得通。
 
@@ -167,14 +243,24 @@ async def preflight() -> str:
     空转到上限、白烧板子，15 个 case 跑一小时，产出的全是
     「agent 没修好」这种假数据。而这一切【在第一个 case 之前就可以知道】。
 
-    一次最小调用，几秒，换一小时不白烧。
+    一次最小调用，几秒，换一小时不白烧。有 per-site 覆盖时每个模型各一次。
     """
+    models = preflight_models()
+    for m in models:
+        err = await _probe(m)
+        if err:
+            # 只有一个模型时原样返回（与改动前逐字相同）；多个时标出是哪个不通
+            return err if len(models) == 1 else f"[{m}] {err}"
+    return ""
+
+
+async def _probe(model: str) -> str:
     try:
         from claude_agent_sdk import (AssistantMessage, ClaudeAgentOptions,
                                       ClaudeSDKClient, TextBlock)
         import fixer
         texts = []
-        opts = ClaudeAgentOptions(allowed_tools=[], model=config.AGENT_MODEL)
+        opts = ClaudeAgentOptions(allowed_tools=[], model=model)
         async with ClaudeSDKClient(options=opts) as c:
             await c.query("回答一个字：好")
             async for m in c.receive_response():
@@ -196,18 +282,30 @@ async def main() -> int:
     ap.add_argument("--dry", action="store_true", help="只编译验证注入，不碰硬件")
     ap.add_argument("--skip-preflight", action="store_true",
                     help="跳过起飞前的模型连通性检查（不建议）")
+    ap.add_argument("--run-id-prefix", default=DEFAULT_RUN_ID_PREFIX,
+                    help=f"runs/<前缀><case>.json；默认 {DEFAULT_RUN_ID_PREFIX!r}。"
+                         "对照实验换前缀，免得覆盖历史 eval-* 基线")
     a = ap.parse_args()
 
-    cases = ALL
-    if a.category:
-        cases = [c for c in cases if c.category == a.category]
-    if a.only:
-        cases = [c for c in cases if any(c.id.startswith(p) for p in a.only)]
+    if not select_cases(ALL, TARGET.id):
+        print(f"当前档案 {TARGET.id!r} 没有可跑的 case"
+              f"（BugCase.target 都不是它；切档案用 ESP32_AUTOFLASH_TARGET）")
+        return 1
+    cases = select_cases(ALL, TARGET.id, a.only, a.category)
     if not cases:
         print("没有匹配的 case"); return 1
+    blocked = g0_block(TARGET, a.dry)
+    if blocked:
+        print(f"⛔ {blocked}"); return 2
 
     print(f"=== bug 注入评测：{len(cases)} 个 case"
           f"{'（dry：只编译不碰硬件）' if a.dry else ''} ===")
+    if TARGET.source_root:
+        # 非 selftest 档案才打这几行 —— selftest 的输出与改动前逐字相同。
+        # 构建目录缺了就从源工程重建（缺了还往里注入，会直接 FileNotFoundError）；
+        # 注入后闭环中途没有任何路径会再同步，注入不会被冲掉。
+        _target.ensure_build_dir(TARGET)
+        print(f"    档案 {TARGET.id} | 注入 {SKETCH} | 还原自 {GOLDEN}")
 
     if not a.dry and not a.skip_preflight:
         print("起飞前检查：模型调不调得通…", end=" ", flush=True)
@@ -227,7 +325,7 @@ async def main() -> int:
         infra_streak = 0
         for c in cases:
             try:
-                rec = await run_one(c, a.max_rounds, a.dry)
+                rec = await run_one(c, a.max_rounds, a.dry, a.run_id_prefix)
                 results.append(rec)
                 # 连续两个基础设施失败 = 中途挂了（比如 token 跑到一半过期）。
                 # 继续跑只是接着白烧板子、接着产假数据。

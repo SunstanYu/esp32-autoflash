@@ -291,7 +291,7 @@ def _options() -> ClaudeAgentOptions:
         tools=list(DIAGNOSE_TOOLS),       # ★ 能力边界在这一行，不在 allowed_tools
         allowed_tools=list(DIAGNOSE_TOOLS),
         permission_mode="acceptEdits",    # 三个只读工具直接放行，不卡许可
-        model=config.AGENT_MODEL,
+        model=config.model_for("diagnose.decide"),
     )
 
 

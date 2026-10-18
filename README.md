@@ -499,32 +499,36 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_backtrace.py       # 14 条
 .venv/bin/python tests/test_bootinfo.py        # 14 条
 .venv/bin/python tests/test_coredump.py        # 14 条
+.venv/bin/python tests/test_corpus_contract.py # 85 条，语料冻结 39 道、p01 外设题、run_eval 过滤/路径/前缀
 .venv/bin/python tests/test_cost.py            # 249 条，成本埋点：cost.py 提取/汇总、七个调用点上报、坏 rm 不影响主流程
 .venv/bin/python tests/test_deglue.py          # 5 条
 .venv/bin/python tests/test_eval_report.py     # 24 条
-.venv/bin/python tests/test_graph.py           # 114 条
+.venv/bin/python tests/test_graph.py           # 124 条
 .venv/bin/python tests/test_graph_e2e.py       # 30 条
 .venv/bin/python tests/test_graph_paths.py     # 41 条
 .venv/bin/python tests/test_judge.py           # 38 条
+.venv/bin/python tests/test_lookup_route.py    # 51 条，RULES 新旧口径、--glob、采集时长
 .venv/bin/python tests/test_mcp_contract.py    # 21 条
 .venv/bin/python tests/test_memory.py          # 28 条
+.venv/bin/python tests/test_model_routing.py   # 96 条，per-site 模型路由 7×7、site 字面量、环境变量、model_map
 .venv/bin/python tests/test_multi_query_contract.py # 68 条
-.venv/bin/python tests/test_nodes.py           # 141 条
+.venv/bin/python tests/test_nodes.py           # 143 条
 .venv/bin/python tests/test_prompt_plumbing.py # 27 条
 .venv/bin/python tests/test_rag.py             # 17 条
-.venv/bin/python tests/test_snippet_contract.py # 57 条
+.venv/bin/python tests/test_snippet_contract.py # 56 条
 .venv/bin/python tests/test_soak_judge.py      # 44 条
 .venv/bin/python tests/test_soak_loop.py       # 71 条
 .venv/bin/python tests/test_soak_report.py     # 34 条
 .venv/bin/python tests/test_soak_shape.py      # 23 条
-.venv/bin/python tests/test_soak_spec.py       # 37 条
+.venv/bin/python tests/test_soak_spec.py       # 38 条
+.venv/bin/python tests/test_starved_criteria.py # 31 条，starved-logger 判据、raw_max 判别
 .venv/bin/python tests/test_state_contract.py  # 9 条
 .venv/bin/python tests/test_target.py          # 16 条
 .venv/bin/python tests/test_target_criteria.py # 10 条
-.venv/bin/python tests/test_target_switch.py   # 48 条
+.venv/bin/python tests/test_target_switch.py   # 53 条
 ```
 
-共 **820 条 / 23 个文件**，全部秒级（条数每次提交都在变，以
+共 **1474 条 / 30 个文件**，全部秒级（条数每次提交都在变，以
 `tests/run_all.py` 的输出为准）。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
