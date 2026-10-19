@@ -40,7 +40,18 @@ async def run_graph(app, init: dict, config: dict) -> tuple[dict, dict]:
     # 开了 scope 再调这里，current() 就不是默认账了，算出来是错的
     before = len(cost.DEFAULT.events)
     with cost.scope() as ledger:
-        final = await app.ainvoke(init, config=config)
+        try:
+            final = await app.ainvoke(init, config=config)
+        except Exception as e:
+            # ★ 2026-10-18：图抛异常也要落记录。原来异常直接冲出 main，runs/<id>.json
+            # 不写、成本段一起丢（haiku · v-oob-02 的 KeyError 就这样只剩 stdout 尾巴）。
+            # 成本和异常本身都是数据。代价：State 随异常丢失，decisions / rounds 为空 ——
+            # 要保住部分状态得换 astream 取最后一帧，另议。
+            # 只接 Exception：KeyboardInterrupt / CancelledError 仍照常中止。
+            import traceback
+            final = {"outcome": "CRASH",
+                     "final_message": f"{type(e).__name__}: {e}",
+                     "error_traceback": traceback.format_exc()[-3000:]}
     section = ledger.snapshot()
     # 非 0 = ContextVar 传播断了（例如模型调用被挪进 run_in_executor），成本没算进本 run
     section["leaked_to_default"] = len(cost.DEFAULT.events) - before
@@ -70,6 +81,8 @@ def build_record(final: dict, elapsed: float, run_id: str, cost_section: dict) -
         # 空 dict = 七处全走 AGENT_MODEL。让 run 自述属于哪个实验组，
         # 不必只靠 run_id 前缀 + cost.events 里的模型 id 反推。拷一份，不引用模块全局。
         "model_map": dict(_cfg.MODEL_BY_SITE),
+        # 图抛异常时的 traceback（outcome == "CRASH"）；正常结束为 None
+        "error_traceback": final.get("error_traceback"),
     }
 
 

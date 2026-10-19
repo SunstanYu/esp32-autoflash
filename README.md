@@ -503,7 +503,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_cost.py            # 249 条，成本埋点：cost.py 提取/汇总、七个调用点上报、坏 rm 不影响主流程
 .venv/bin/python tests/test_deglue.py          # 5 条
 .venv/bin/python tests/test_eval_report.py     # 24 条
-.venv/bin/python tests/test_graph.py           # 124 条
+.venv/bin/python tests/test_graph.py           # 126 条
 .venv/bin/python tests/test_graph_e2e.py       # 30 条
 .venv/bin/python tests/test_graph_paths.py     # 41 条
 .venv/bin/python tests/test_judge.py           # 38 条
@@ -512,9 +512,10 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_memory.py          # 28 条
 .venv/bin/python tests/test_model_routing.py   # 96 条，per-site 模型路由 7×7、site 字面量、环境变量、model_map
 .venv/bin/python tests/test_multi_query_contract.py # 68 条
-.venv/bin/python tests/test_nodes.py           # 143 条
+.venv/bin/python tests/test_nodes.py           # 144 条
 .venv/bin/python tests/test_prompt_plumbing.py # 27 条
 .venv/bin/python tests/test_rag.py             # 17 条
+.venv/bin/python tests/test_route_contract.py  # 68 条，路由返回值 ∈ 边映射键、预算内问人端到端、崩溃落盘、stderr_tail
 .venv/bin/python tests/test_snippet_contract.py # 56 条
 .venv/bin/python tests/test_soak_judge.py      # 44 条
 .venv/bin/python tests/test_soak_loop.py       # 71 条
@@ -528,7 +529,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_target_switch.py   # 53 条
 ```
 
-共 **1474 条 / 30 个文件**，全部秒级（条数每次提交都在变，以
+共 **1545 条 / 31 个文件**，全部秒级（条数每次提交都在变，以
 `tests/run_all.py` 的输出为准）。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 

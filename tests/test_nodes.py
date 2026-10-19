@@ -507,7 +507,12 @@ with sealed(mcp=FakeMCP(),
             decisions=[diagnose.Decision("问人", "缺一个只有人知道的硬件参数",
                                          question=Q)]) as f:
     out = f.run_node(graph.n_diagnose, {"decisions": []})
-    check("Q1 路由到等人（不是问人节点）", graph.after_diagnose(out), "等人")
+    # ★ 2026-10-18：after_diagnose 返回边映射的键 "问人"，build() 再把它映射到「等人」节点。
+    # 原断言期望 "等人"（节点名），把 KeyError 那个 bug 钉成了契约。
+    check("Q1 路由标签是「问人」（边映射的键）", graph.after_diagnose(out), "问人")
+    check("Q1 该标签在诊断的边映射里落到「等人」节点",
+          graph.build().builder.branches["诊断"]["after_diagnose"].ends.get(
+              graph.after_diagnose(out)), "等人")
     check("Q1 判定是 ask_human", out["verdict"], "ask_human")
     # ★ 关键：待办里的「动作」必须是【模型写的问题】原文。
     #   六处 human_todo 全是判定层写的，模型选了动作却说不出自己要问什么 ——

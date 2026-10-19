@@ -201,6 +201,9 @@ async def run_one(case: BugCase, max_rounds: int, dry: bool,
         "questions": [d.get("question", "") for d in loop_rec.get("decisions", [])
                       if d.get("action") == "问人" and d.get("question")],
         "stdout_tail": proc.stdout[-1500:] if proc.stdout else "",
+        # ★ 2026-10-18：子进程崩溃时 traceback 在 stderr。原来只存 stdout，
+        # haiku · v-oob-02 崩了只能靠打桩复现定位。
+        "stderr_tail": proc.stderr[-1500:] if proc.stderr else "",
     })
     mark = "✅" if correct else "❌"
     print(f"  {mark} outcome={outcome}（期望 {case.expect}）| 修复 {fix_rounds} 轮 | "

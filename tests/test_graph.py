@@ -32,10 +32,14 @@ check("十一个节点（含「等人」「取证」）", nodes,
       {"状态", "编译", "烧录", "读串口", "诊断", "查文档", "再采数据", "修复",
        "结束", "等人", "取证"})
 
-print("② 诊断的七个出口都能正确派发（agent 自主性的落点）")
+print("② 诊断的七个出口都能正确派发（agent 自主性的落点；值是边映射的键）")
 for action, node in [("改代码", "修复"), ("再采数据", "再采数据"), ("查文档", "查文档"),
                      ("重烧一次", "烧录"), ("查板子", "取证"),
-                     ("问人", "等人"), ("升级给人", "问人")]:
+                     ("问人", "问人"), ("升级给人", "问人")]:
+    # ★ 2026-10-18：期望值是【边映射的键】（标签），不是节点名。原来这里写的是
+    # ("问人", "等人") —— 把 5c8227b 的 bug 当成契约钉住了：路由函数返回 "等人"，
+    # 而诊断的边映射里只有 "问人"，模型在预算内选问人时 LangGraph 抛 KeyError。
+    # 标签 → 节点的那一跳由 test_route_contract.py 对着 build() 的边映射验。
     check(f"{action} → {node}", graph.after_diagnose({"action": action}), node)
 check("未知动作兜底到修复", graph.after_diagnose({"action": "瞎编的"}), "修复")
 
@@ -68,9 +72,30 @@ check("动作菜单就是这七个", set(diagnose.ACTIONS),
 # ★ 「问人」和「升级给人」必须是两个动作、且落在两个不同节点。
 #   合并成一个 = 模型没法区分「我判完了」和「我判不了」，
 #   后者只能伪装成前者 —— 实测见过它把「不知道」包装成「硬件问题」。
-check("问人 ≠ 升级给人（两个节点）",
-      graph.after_diagnose({"action": "问人"}) !=
-      graph.after_diagnose({"action": "升级给人"}), True)
+#
+# ★ 2026-10-18 改写。原断言是「after_diagnose 的返回值不同」，而它之所以成立，
+#   恰恰是因为「问人」返回了不在边映射里的 "等人"（5c8227b 的 KeyError bug）。
+#   核对 build() 的边映射：两个动作【从来都】落到同一个「等人」节点
+#   （"问人" 标签 → 等人）。真正把两者分开的不是节点，是 n_diagnose 写进 State 的待办：
+#   问人 → 模型写的问题 + 是提问 + 做完之后=读串口（人答了能回来继续）；
+#   升级给人 → 不写提问待办（判完了，收摊）。所以这里验的是那份待办。
+_ends = graph.build().builder.branches["诊断"]["after_diagnose"].ends
+check("问人 / 升级给人 都落到「等人」节点（事实：同一个节点）",
+      (_ends[graph.after_diagnose({"action": "问人"})],
+       _ends[graph.after_diagnose({"action": "升级给人"})]), ("等人", "等人"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fakes import sealed as _sealed, FakeMCP as _FakeMCP   # noqa: E402
+_td = {}
+for _a in ("问人", "升级给人"):
+    with _sealed(mcp=_FakeMCP(), decisions=[diagnose.Decision(_a, "桩", question="Q?")]) as _f:
+        _td[_a] = (_f.run_node(graph.n_diagnose, {"decisions": []}).get("human_todo") or {})
+check("问人 ≠ 升级给人：问人写提问待办（是提问 + 回读串口）",
+      (_td["问人"].get("是提问"), _td["问人"].get("做完之后")), (True, "读串口"))
+check("问人 ≠ 升级给人：升级给人不写提问待办", _td["升级给人"].get("是提问"), None)
+# sealed().run_node 用 asyncio.run，会把当前线程的事件循环关掉并置空；
+# 本文件后面用 get_event_loop().run_until_complete，要给它补一个新循环
+import asyncio as _aio_fix                          # noqa: E402
+_aio_fix.set_event_loop(_aio_fix.new_event_loop())
 
 print("③ 终止条件由代码决定，不问模型")
 check("PASS → 直接结束",
