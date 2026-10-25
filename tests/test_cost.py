@@ -461,16 +461,45 @@ with cost.scope() as led:
     asyncio.run(_thread())
 check("asyncio.to_thread 里 record 仍进 scope", len(led.events), 1)
 
-with cost.scope() as led:
-    def _hammer():
-        for _ in range(250):
-            led.add({"site": "x", "usd": 0.0, "usd_reported": False,
-                     "tokens": dict.fromkeys(cost.TOKEN_KEYS, 0)})
-    ths = [threading.Thread(target=_hammer) for _ in range(8)]
-    [t.start() for t in ths]
-    [t.join() for t in ths]
-check("8 线程 × 250 次 add：不丢", len(led.events), 2000)
-check("8 线程 × 250 次 add：seq 不重复", len({e.get("seq") for e in led.events}), 2000)
+# ★ 2026-10-25：压测前后夹 setswitchinterval。
+#
+# 【为什么要夹】这条压测本来抓不到「Ledger.add 去掉锁」这个变异 —— 实测连跑 10 次全绿。
+# add() 的临界区只有几条字节码（几百纳秒），而 CPython 默认 5ms 才考虑换一次线程，
+# 切换点落进那个窗口的概率太低，2000 次采样根本采不到。
+# 于是这条断言写得对、意图对，却【永远不会红】：锁被删掉、或者有人往 add() 里加了
+# await（单线程下的原子性正是靠「add 里没有 await」撑着的），测试照样绿。
+#
+# 【夹到多少】实测重号次数（8 线程 × 250 次）：
+#   5ms（默认） 0 次   ← 抓不到      500µs  0 次  ← 抓不到
+#   50µs        4 次                 1µs   34 次
+# 取 1e-6。
+#
+# 【样本量为什么是 16 × 2000】只夹 switchinterval 还不够：在 1e-6 下把原来的
+# 8 × 250 跑 20 遍，去锁变异只有 14 遍变红（70%）—— 一个 70% 会红的变异检测器
+# 仍然是不可靠的保证。放大到 16 线程 × 2000 次后，实测：
+#   带锁  5/5 全绿        去锁  20/20 全红
+# 代价 ≈ 0.1s。
+#
+# 【为什么是 seq 而不是条数】list.append 本身在 GIL 下是原子的，所以「不丢」没锁也过；
+# 真正的竞态在它前面那两步：`len(self.events) + 1` 读长度、append 写入是两个动作，
+# 两个线程可以都读到 5、都算出 seq=6。所以判据必须是 seq 的唯一性。
+_NTH, _ITER = 16, 2000      # 样本量按实测定，见下
+_switch0 = sys.getswitchinterval()
+sys.setswitchinterval(1e-6)
+try:
+    with cost.scope() as led:
+        def _hammer():
+            for _ in range(_ITER):
+                led.add({"site": "x", "usd": 0.0, "usd_reported": False,
+                         "tokens": dict.fromkeys(cost.TOKEN_KEYS, 0)})
+        ths = [threading.Thread(target=_hammer) for _ in range(_NTH)]
+        [t.start() for t in ths]
+        [t.join() for t in ths]
+finally:
+    sys.setswitchinterval(_switch0)
+check(f"{_NTH} 线程 × {_ITER} 次 add：不丢", len(led.events), _NTH * _ITER)
+check(f"{_NTH} 线程 × {_ITER} 次 add：seq 不重复（变异：去掉 self._lock 必红）",
+      len({e.get("seq") for e in led.events}), _NTH * _ITER)
 
 
 # ══════════════════════════════════════════ ⑥ 七个调用点各自上报

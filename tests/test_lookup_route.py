@@ -9,6 +9,15 @@
      （用 tmp 目录造 runs/，不读真实 runs/ —— 它被 gitignore，对照组落盘后文件数也会变）
   ⑤ 采集时长：selftest 下 read_serial(duration=10)（与改动前一致）；starved-logger 下 30；
      state 里的 serial_duration 优先；「再采数据」翻倍起点跟档案走、封顶 60
+
+【2026-10-25 补：decision_eval 的两个盲区】（新增 ③b 节，变异 A–D 全红）
+  ★ 动作表漂移：ALL_ACTIONS 停在 5 个，而 diagnose.ACTIONS 有 7 个 ——
+    「查板子」「问人」被 `action not in ALL_ACTIONS` 静默丢弃，haiku 组 36 个决策
+    有 6 个（17%）完全不可见，两组却都报「决策合理率 100%」。
+    ① 节加了防漂移契约：ALL_ACTIONS 必须等于 diagnose.ACTIONS。
+  ★ 判据是 per-decision 不是 per-run：「再采数据 ×6」和「×1」得分一样。
+    ③b 节用两组【合理率完全相同】的合成决策，断言新指标（每 run 决策数、原地打转）
+    分得开它们 —— 这正是模型路由那次退化的形状。
 """
 from __future__ import annotations
 
@@ -56,10 +65,41 @@ LEGACY = "数值判定失败：窗口未填满：跑了 11 轮 n 仍为 1（应�
 
 # ══════════════════════════════════════════ ① 改表范围
 
-section("① RULES 只改两处")
-check("ALL_ACTIONS 不变", de.ALL_ACTIONS, {"改代码", "再采数据", "查文档", "重烧一次", "升级给人"})
-untouched = {k: v for k, v in OLD_RULES.items() if k != "数值判定失败"}
-check("其余七行与 HEAD 逐字相同", {k: de.RULES.get(k) for k in untouched}, untouched)
+section("① RULES 只改两处 + ★ 动作表补齐（2026-10-25）")
+
+# ★ 这一轮改的是 ALL_ACTIONS 本身：从 5 个补到 7 个。
+# 「查板子」「问人」在 diagnose.ACTIONS 里真实存在，却不在这张表上 ——
+# 于是 evaluate() 的 `action not in ALL_ACTIONS` 把它们【静默丢弃】，
+# 既不计分也不报数。haiku 对照组 36 个决策里有 6 个（17%）就这么消失了。
+# 下面这条是【防漂移契约】：两张表必须一致，谁加动作忘了改这里，这条就红。
+import diagnose as _diag                           # noqa: E402
+check("★ ALL_ACTIONS 与 diagnose.ACTIONS 完全一致（防再次漂移）",
+      sorted(de.ALL_ACTIONS), sorted(_diag.ACTIONS))
+check("动作数 = 7", len(de.ALL_ACTIONS), 7)
+check("查板子 / 问人 已在表内",
+      ("查板子" in de.ALL_ACTIONS, "问人" in de.ALL_ACTIONS), (True, True))
+
+# 「查板子」只进三行，依据取自 diagnose.ACTIONS 自己写的适用条件；其余行不表态。
+BOARD_ACCEPT = {"串口输出为空", "归因不明"}
+BOARD_FORBID = {"编译失败"}
+for k, (acc, forb) in de.RULES.items():
+    check(f"{k}：查板子落位正确",
+          ("查板子" in acc, "查板子" in forb),
+          (k in BOARD_ACCEPT, k in BOARD_FORBID))
+# 「问人」刻意一行都不进：它的适用条件是过程性的（第五轮问人合理、第一轮就问人是放弃），
+# 按现象分类的规则分不出这两者，硬塞就是编判据。交给 per-run 指标去抓。
+for k, (acc, forb) in de.RULES.items():
+    check(f"{k}：问人不进可接受也不进误选（刻意落中间地带）",
+          ("问人" in acc, "问人" in forb), (False, False))
+
+# 其余六行相对 HEAD 逐字不变（「数值判定失败」上一轮改过，这三行这一轮改过）
+CHANGED_THIS_ROUND = BOARD_ACCEPT | BOARD_FORBID
+untouched = {k: v for k, v in OLD_RULES.items()
+             if k != "数值判定失败" and k not in CHANGED_THIS_ROUND}
+check("未被这两轮碰过的五行与 HEAD 逐字相同", {k: de.RULES.get(k) for k in untouched}, untouched)
+check("这一轮改的三行：只多了「查板子」，别的一个字没动",
+      {k: (de.RULES[k][0] - {"查板子"}, de.RULES[k][1] - {"查板子"}) for k in CHANGED_THIS_ROUND},
+      {k: OLD_RULES[k] for k in CHANGED_THIS_ROUND})
 check("「数值判定失败」= 可接受 {改代码,再采数据,查文档} / 误选 {重烧一次}",
       de.RULES.get("数值判定失败"), NUMERIC_NEW)
 check("新键「数值越界」= 同一行", de.RULES.get("数值越界"), NUMERIC_NEW)
@@ -149,6 +189,62 @@ with tempfile.TemporaryDirectory() as td:
           [(p, a) for _, p, a, _ in new_n["误选明细"]], [("数值越界", "重烧一次")])
 
 
+# ══════════ ★ ③b per-run 指标与表外动作（2026-10-25 补的两个盲区）
+
+section("★ ③b per-run 指标：旧口径分不开的两组，新口径分得开")
+
+EMPTY = "串口输出为空（test_spec: 可自动修复）"
+
+# 两组决策，【合理率完全相同】（都是 100%，都没有明显误选），
+# 但一组一次就对、一组原地打转三轮 —— 这正是模型路由那次退化的形状。
+LEAN = [(EMPTY, "改代码")]
+SPIN = [(EMPTY, "再采数据"), (EMPTY, "再采数据"), (EMPTY, "改代码")]
+
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    fl = _write_runs(td, "eval-lean.json", LEAN)
+    fs = _write_runs(td, "eval-spin.json", SPIN)
+    rl, rs = de.evaluate([fl]), de.evaluate([fs])
+
+    # ① 旧口径：两组一模一样 —— 这就是盲区本身
+    check("旧口径分不开：两组合理率都是 100%",
+          (rl["可接受"] / max(rl["可接受"] + rl["明显误选"], 1),
+           rs["可接受"] / max(rs["可接受"] + rs["明显误选"], 1)), (1.0, 1.0))
+    check("旧口径分不开：两组明显误选都是 0", (rl["明显误选"], rs["明显误选"]), (0, 0))
+
+    # ② 新口径：分得开
+    check("per-run：决策数 1 vs 3",
+          (rl["每run决策数"]["eval-lean"], rs["每run决策数"]["eval-spin"]), (1, 3))
+    check("原地打转：精简组 0 处", rl["原地打转"], [])
+    check("原地打转：打转组 1 处（再采数据 ×2）",
+          [(ph, a, k) for _, ph, a, k in rs["原地打转"]], [("串口输出为空", "再采数据", 2)])
+    check("原地打转带 run_id（报告里要点名）",
+      rs["原地打转"][0][0] if rs["原地打转"] else "(空)", "eval-spin")
+
+section("★ ③b 表外动作：不在 ALL_ACTIONS 里的动作不再被静默吞掉")
+
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    fo = _write_runs(td, "eval-off.json",
+                     [(EMPTY, "改代码"), (EMPTY, "念咒"), (EMPTY, "念咒")])
+    ro = de.evaluate([fo])
+    check("表外动作被计数（而不是 continue 丢掉）", dict(ro["表外动作"]), {"念咒": 2})
+    check("表外动作不进总决策数（不污染计分）", ro["总决策数"], 1)
+    check("per-run 用原始条数，表外的也算进「绕了几圈」", ro["每run决策数"]["eval-off"], 3)
+
+section("★ ③b 同一 run_id 出现在多个文件：per-run 取 max 不相加")
+
+with tempfile.TemporaryDirectory() as td:
+    td = pathlib.Path(td)
+    # 真实场景：runs/ 里 eval-r01-null-deref 还躺着一份 .pre-cost-20261017 存档副本
+    a = _write_runs(td, "eval-dup.json", LEAN)
+    b = td / "eval-dup.archive.json"
+    b.write_text(a.read_text(encoding="utf-8"), encoding="utf-8")
+    rd = de.evaluate([a, b])
+    check("同 run_id 的存档副本不被算成多绕一圈", rd["每run决策数"], {"eval-dup": 1})
+    check("但计分维持历史行为（两份都计，不动 36/36 基线）", rd["总决策数"], 2)
+
+
 # ══════════════════════════════════════════ ④ --glob（tmp runs/）
 
 section("④ --glob：默认集合不变，对照组不卷进来")
@@ -191,6 +287,17 @@ with tempfile.TemporaryDirectory() as td:
     # 默认集合本身就是「旧行为」：直接 glob 一遍对照
     check("默认 glob 的文件集合 == 旧实现 glob('eval-*.json')",
           sorted(p.name for p in runs.glob(de.DEFAULT_GLOB)), ["eval-a.json"])
+
+with tempfile.TemporaryDirectory() as td:
+    root = pathlib.Path(td)
+    _write_runs(root / "runs", "eval-off.json", [(EMPTY, "改代码"), (EMPTY, "念咒")])
+    _write_runs(root / "runs", "eval-spin2.json", SPIN)
+    rc, out = _main([], root)
+    check("CLI：表外动作在报告里喊出来", ("表外动作" in out, "念咒" in out), (True, True))
+    check("CLI：提示去对 diagnose.ACTIONS", "diagnose.ACTIONS" in out, True)
+    check("CLI：打印「按 run 看」一节", "按 run 看" in out, True)
+    check("CLI：打印原地打转并点名 run", ("原地打转" in out, "eval-spin2" in out), (True, True))
+    check("CLI：动作空间按 7 个算", "0/7" in out or "/7 个被用过" in out, True)
 
 
 # ══════════════════════════════════════════ ⑤ 采集时长
