@@ -150,7 +150,7 @@ sketch/
   sketch.ino.golden   正确版备份（注入 bug 后用于还原对照）
 runs/          每次运行的结构化记录（评测数据源，已 gitignore）
 eval/
-  corpus.py         bug 注入语料（15 个有效 + 3 个已停用）
+  corpus.py         bug 注入语料（31 个有效 + 9 个已停用）
   run_eval.py       跑批：还原 → 注入 → 重置预算 → 跑闭环 → 记录 → 还原
   report.py         结果 → 数字表（支持 --compare / --md）
   results/          评测结果（已 gitignore）
@@ -410,7 +410,10 @@ LCD_CAM / 电源域 / 时钟毛刺 / RTC_CNTL**）。一验就露馅：
 .venv/bin/python eval/report.py --history      # 所有轮次一张表
 ```
 
-**34 个有效 case**（另有 5 个评测发现无效已停用），三类：
+**31 个有效 case**（另有 9 个评测发现无效已停用），三类（编译 11 / 运行时 12 / 行为 8）：
+
+> 数字以 `.venv/bin/python eval/corpus.py` 的输出为准 —— README 里写死的
+> case 数历史上错过三次（15 / 34 / 13 都出现过），别照抄这行。
 
 其中 21 个是 2026-09-20 扩充的**变体**——同一根因换不同表层写法：
 
@@ -486,6 +489,40 @@ R4 把诊断层改成能读源码之后，模型说：
 
 ---
 
+### 决策质量评测（`eval/decision_eval.py`）
+
+最终结果（修好了没有）看不出**过程**：绕三圈才修好和一次就对，在「自动修复成功率」
+里长得一模一样。而诊断节点是这个项目里唯一让模型自主决策的地方。
+
+```bash
+.venv/bin/python eval/decision_eval.py                      # 默认 eval-*.json
+.venv/bin/python eval/decision_eval.py --glob 'cmp-haiku-*.json'
+```
+
+判据不设唯一答案，用两个集合：**可接受**（落进去就算合理）和**明显误选**
+（对该现象是浪费或有害），其余落中间地带。按「判定层给出的现象」分类，不按 case id。
+
+**2026-10-25 补了两个盲区** —— 它们是被模型路由对照实验撞出来的：
+
+| 盲区 | 后果 | 修法 |
+| --- | --- | --- |
+| `ALL_ACTIONS` 停在 5 个，`diagnose.ACTIONS` 已有 7 个 | 「查板子」「问人」被静默丢弃；haiku 组 36 个决策里 6 个（17%）完全不可见 | 补齐到 7；表外动作改为计数并报警；加防漂移契约测试 |
+| 指标全是 per-decision | 「再采数据 ×6」和「×1」同分 | 新增每 run 决策数、原地打转 |
+
+修完之后，原来分不开的两组终于分得开：
+
+| 指标 | base（sonnet） | haiku |
+| --- | --- | --- |
+| 决策合理率 | 100% | 100% ← **旧指标，看不出退化** |
+| 决策数 / run | 1.42 | 1.89（最多 6） |
+| 原地打转 | 1 处 | 4 处 |
+| 动作空间利用 | 4/7 | 5/7 |
+
+> 讽刺的地方：`decision_eval.py` 这个文件存在的理由就是「抓绕路」，
+> 而它第一次遇到真实的绕路时，两组都报了 100%。
+
+---
+
 ## 测试
 
 ```bash
@@ -500,14 +537,14 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_bootinfo.py        # 14 条
 .venv/bin/python tests/test_coredump.py        # 14 条
 .venv/bin/python tests/test_corpus_contract.py # 85 条，语料冻结 39 道、p01 外设题、run_eval 过滤/路径/前缀
-.venv/bin/python tests/test_cost.py            # 249 条，成本埋点：cost.py 提取/汇总、七个调用点上报、坏 rm 不影响主流程
+.venv/bin/python tests/test_cost.py            # 249 条，成本埋点：cost.py 提取/汇总、七个调用点上报、坏 rm 不影响主流程、去锁必红的多线程压测
 .venv/bin/python tests/test_deglue.py          # 5 条
 .venv/bin/python tests/test_eval_report.py     # 24 条
 .venv/bin/python tests/test_graph.py           # 126 条
 .venv/bin/python tests/test_graph_e2e.py       # 30 条
 .venv/bin/python tests/test_graph_paths.py     # 41 条
 .venv/bin/python tests/test_judge.py           # 38 条
-.venv/bin/python tests/test_lookup_route.py    # 51 条，RULES 新旧口径、--glob、采集时长
+.venv/bin/python tests/test_lookup_route.py    # 88 条，RULES 新旧口径、动作表防漂移、per-run 指标、--glob、采集时长
 .venv/bin/python tests/test_mcp_contract.py    # 21 条
 .venv/bin/python tests/test_memory.py          # 28 条
 .venv/bin/python tests/test_model_routing.py   # 96 条，per-site 模型路由 7×7、site 字面量、环境变量、model_map
@@ -529,7 +566,7 @@ R4 把诊断层改成能读源码之后，模型说：
 .venv/bin/python tests/test_target_switch.py   # 53 条
 ```
 
-共 **1545 条 / 31 个文件**，全部秒级（条数每次提交都在变，以
+共 **1582 条 / 31 个文件**，全部秒级（条数每次提交都在变，以
 `tests/run_all.py` 的输出为准）。真机评测要十几分钟，不可能每次改动都跑，
 所以核心资产需要秒级测试兜底：
 
@@ -548,6 +585,35 @@ R4 把诊断层改成能读源码之后，模型说：
 | **档案可切换** | 同一组用例在两个档案下跑，结果必须**不同**（相同就说明写死了） |
 | **prompt 管道** | 哨兵扫：每个入参给一个独特字串，看它到不到得了模型眼前 |
 | **soak 的判据与报告** | 任务单加载时校验、四种返回形状、局限那一节不能省 |
+
+---
+
+## ⚠️ 「查文档」路径在真实闭环里一次都没被走过
+
+`docs_rag.py`（776 行，全项目最大的模块）、`n_lookup_docs` 节点、`after_lookup`
+的 ReAct 回边、`MAX_DOC_LOOKUPS` 上限 —— 这些都有单元测试（`test_lookup_route.py`
+51 条、`test_rag.py` 17 条，全绿），但那是**打桩**的。
+
+实测（2026-10-25）：
+
+```
+runs/ 里出现过「查文档」决策的记录：     0 / 97
+runs/ 里 p01-adc-atten-0db 的记录：      0
+cost 段里 docs_rag.translate_query：     从未上报
+```
+
+也就是说：**检索做了大半个项目，却从来没有在一次真实修复里被调用过。**
+`decision_eval` 的动作空间利用率一直显示「查文档 ← 从未被选择」，
+这不是指标坏了，是事实。
+
+**为什么走不到**：selftest 档案里的 30 道题，答案全在源码里 ——
+模型读一遍代码就能改，没有任何理由去翻手册。唯一一道「答案只在 TRM /
+datasheet 里、源码里没有对照答案」的题是 `p01-adc-atten-0db`，
+而它需要先把 ADC 引脚按分压接好（见 corpus.py 里该 case 的台面前提）。
+
+**所以这条路径的真实表现目前是未知数**，包括：模型会不会主动选它、
+`translate_query` 在真实链路上的成本占比、ReAct 回边会不会打转。
+接线 → 跑 G0 闸门 → 跑 p01，是让这块从「写完了」变成「验过了」的唯一路径。
 
 ---
 
@@ -743,10 +809,18 @@ fatal:
 
 ## 下一步
 
-- **提升运行时崩溃的修复率**（基线 runtime 3/6）——诊断决策节点已加，
-  待对照评测验证「失败有多条出路」是否带来提升
-- **批量评测的自动恢复**：板子 CDC 偶发不枚举，跑几十轮时会卡死
-- 更多 bug 语料（当前 13 个有效 case，n 太小：一个 case ≈ 7.7 个百分点）
+按「挡着别的事」排序：
+
+1. **接 ADC 引脚 → 跑 G0 闸门 → 跑 `p01-adc-atten-0db`**
+   这是唯一能让「查文档」路径第一次真正执行的题（见上面那节）。
+   在它跑通之前，RAG 这半个项目的真实表现是未知数。
+2. **批量评测的自动恢复**：板子 CDC 偶发不枚举，跑几十轮时会卡死
+3. **更多运行时语料**：31 个有效 case 里真跑过对照的是 19 道，
+   一道 ≈ 5.3 个百分点；且 `v-bh-03` 是弱题（cmp 两组都 0 决策 0 成本，
+   注入没产生症状），该查或该停用
+
+已做完（原「下一步」第一条）：诊断决策节点上线并跑了对照 ——
+见 `docs/2026-10-18-诊断模型路由对照报告.md`。
 
 ## 相关
 
