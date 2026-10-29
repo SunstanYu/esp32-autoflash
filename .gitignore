@@ -2,6 +2,7 @@
 *.py[cod]
 *.pyc
 .DS_Store
+.claude/
 .venv/
 __pycache__/
 build/
