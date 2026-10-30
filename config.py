@@ -33,7 +33,7 @@ EMBEDDED_MCP_BOARD = os.environ.get("EMBEDDED_MCP_BOARD", "adafruit_feather_esp3
 # Flash attempts per session before embedded-mcp's `flash` tool refuses
 # outright (its own circuit breaker against an agent stuck in an edit-flash-
 # still-broken loop, not a flash-wear limit -- see embedded-mcp/README.md).
-FLASH_BUDGET = 5
+FLASH_BUDGET = 100
 
 # --- Agent ---
 AGENT_MODEL = "sonnet"  # model alias; claude_agent_sdk resolves it via the CLI

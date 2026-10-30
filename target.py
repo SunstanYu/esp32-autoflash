@@ -319,7 +319,84 @@ STARVED_LOGGER_TASKS = Target(
     notes="与 starved-logger 同源，判据换成四任务的存活证据。",
 )
 
-TARGETS = {t.id: t for t in (SELFTEST, AVGMETER, STARVED_LOGGER, STARVED_LOGGER_TASKS)}
+# ── ④ AS7343：I2C 光谱传感器的上板验证 ──────────────────────
+#
+# 和前三个档案的区别：这次被测的不是「一段会算错的逻辑」，而是
+# 【一条外设链路到底通不通】—— I2C 总线、SSR 供电、传感器本体，
+# 任何一环断了现象都是「读不出数」。所以判据必须能把它们分开。
+AS7343 = Target(
+    id="as7343",
+    display_name="AS7343 14 通道光谱传感器（I2C + SSR 供电）",
+    sketch_dir=os.path.join(_HERE, "as7343"),
+    board="adafruit_feather_esp32s3_nopsram",
+    expect_keywords=("BOOT_OK", "SPEC"),
+    # 捕获组名刻意不叫 max/min：判定层用 key.rpartition("_") 拆键名，
+    # 组名叫 max 时 "max_min" 读起来像「最大值的下限」还是「min 组的 max」
+    # 要想一下才确定 —— 换成 chmax/chmin，歧义从源头消掉。
+    stats_re=re.compile(
+        r"SPEC n=(?P<n>\d+) max=(?P<chmax>\d+) min=(?P<chmin>\d+) "
+        r"spread=(?P<spread>-?\d+) jitter=(?P<jitter>-?\d+) nonzero=(?P<nonzero>\d+)"),
+    # ★ 2026-10-29 重写判据。上一版用「点亮 LED 后读数上升」（delta_min）做判别式，
+    # 两处都错：
+    #   ① AS7343 不带片上光源，LED 是 LDR 引脚上的外部可选器件 —— 这是闭环
+    #      第一次跑时模型翻 datasheet 查出来的，而档案注释里我写的是「片上 LED」。
+    #   ② 更要命的是，被测项目 Starved_Power_Data_Logger 从头到尾【没用过 LED】，
+    #      它就是读环境光。拿一个项目不依赖的能力当判据，测的不是真实路径。
+    #
+    # 这版的两条判别式都不需要 LED：
+    #   · spread = 本轮 18 个通道的极差。真实光谱各通道响应不同，不可能全相等；
+    #     寄存器里读出一串填充常数则是平的。
+    #   · jitter = 最近 8 轮 max 的极差。真实积分每轮都有噪声；
+    #     冻结的寄存器、或者顶在量程上限的饱和读数，都是一个 bit 都不动。
+    #
+    # jitter 同时覆盖了上一跑没能验证的饱和假设：若默认 ATIME/ASTEP 下满量程
+    # 就是 999（上一跑 dark=lit=999 恒定不变），jitter 必为 0 → 红，
+    # 不必先在档案里断言那个我没查到手册的数字。
+    #
+    # 不按波段名挑通道：18 通道模式下哪个下标对应哪个波段取决于 AutoSmux
+    # 排列顺序，没实测过就写死就是在编判据 —— 本文件已为这个错误付过两次代价
+    # （battery_mv_range、stack_min，都是声明了 stats_re 里不存在的组名）。
+    numeric_checks={"n_min": 18,         # 18 通道模式必须真的返回 18 个
+                    "chmax_min": 1,      # 最亮的通道不能是 0
+                    "spread_min": 1,     # ★ 通道之间必须有差异
+                    "jitter_min": 1,     # ★ 读数必须随时间变化
+                    "nonzero_min": 1},
+    boot_window_s=3.0,
+    # 每轮 700ms，jitter 的滑动窗口是 8 轮 —— 20s 足够填满窗口再跑十几轮。
+    serial_read_s=20,
+    # ★ 四个会失败的调用全部进契约。上一版只报了 begin= 和 smux=，
+    # powerOn() 和 enableSpectralMeasurement() 的返回值直接丢掉，
+    # 于是它们失败时串口一个字都不提，症状只剩「读不出数」——
+    # 那正是上一跑冷上电后 n=0 却归因不了的原因。
+    # 被测项目的 main.cpp 四个逐个查、各有专门打印，这版抄它。
+    fail_markers=("found=no", "begin=fail", "powerOn=fail",
+                  "smux=fail", "specEn=fail"),
+    # 台面事实。只进 review 的 prompt，不进诊断 prompt ——
+    # 不构成「去查 SSR」的诱导，但归因时查得到。
+    hardware_present=("IO8 = I2C SDA，IO9 = I2C SCL（总线自带上拉）",
+                      "IO33 = 固态继电器控制脚，HIGH 才给 AS7343 供电",
+                      "AS7343 挂在 0x39",
+                      "LDR 引脚上有 LED，实测会闪 —— 但本固件【不使用】它，"
+                      "判据也不依赖它（被测项目同样不用）"),
+    reading_notes=(
+        "`I2C addr=0x39 found=` 是不经过库、直接问总线的探测结果 —— "
+        "它把「传感器没上电/没焊上」和「库用法不对」分开：found=no 时 "
+        "begin=fail 是必然结果，该查供电和接线，不是查代码。\n"
+        "`AS7343 begin= powerOn= smux= specEn=` 四个是顺序短路的："
+        "前一个 fail 时后面的不会被调用，所以第一个 fail 的位置就是故障点。\n"
+        "`SPEC` 行里 n 是 getData() 实际返回的通道数；n=0 表示 "
+        "readSpectraDataFromSensor() 失败（它只在 I2C 事务出错时返回 false，"
+        "注意那是 18×2=36 字节的突发读，和单寄存器事务的总线余量要求不同）。\n"
+        "spread 是本轮通道间极差，jitter 是最近 8 轮 max 的极差 —— "
+        "两者任一为 0 都说明读到的不是真实光学数据。"),
+    notes="自制 ESP32-S3-MINI-1 板，不是 Feather 开发板（FQBN 借用而已）。"
+          "AS7343 的供电受 IO33 的 SSR 控制，固件 setup 里先拉高再初始化 I2C。"
+          "初始化序列对齐 Starved_Power_Data_Logger/src/main.cpp，"
+          "不调 sensor.reset()（项目没有这一步）。",
+)
+
+TARGETS = {t.id: t for t in (SELFTEST, AVGMETER, STARVED_LOGGER,
+                             STARVED_LOGGER_TASKS, AS7343)}
 
 
 def current() -> Target:
