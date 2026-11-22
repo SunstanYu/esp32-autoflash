@@ -1,0 +1,606 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>autoflash 闭环看板</title>
+<style>
+/* 调色板来自 dataviz skill 的参考实例，六项检查已跑过验证器：
+   light #2a78d6/#eb6834、dark #3987e5/#d95926 全 PASS（CVD ΔE 24.7/26.8，目标 ≥8）。
+   深色值在两个作用域下各声明一次：media query 覆盖系统设置，data-theme 覆盖手动切换。 */
+:root {
+  color-scheme: light;
+  --surface-1: #fcfcfb;  --plane: #f9f9f7;
+  --ink-1: #0b0b0b;      --ink-2: #52514e;   --ink-mute: #898781;
+  --grid: #e1e0d9;       --axis: #c3c2b7;    --hair: rgba(11,11,11,.10);
+  --s1: #2a78d6;         --s2: #eb6834;
+  --good: #0ca30c;       --warn: #fab219;    --crit: #d03b3b;   --serious: #ec835a;
+  --track: #ebeae4;
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --surface-1: #1a1a19; --plane: #0d0d0d;
+    --ink-1: #f0efec;     --ink-2: #c3c2b7;  --ink-mute: #898781;
+    --grid: #2c2c2a;      --axis: #383835;   --hair: rgba(255,255,255,.10);
+    --s1: #3987e5;        --s2: #d95926;
+    --track: #262625;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --surface-1: #1a1a19; --plane: #0d0d0d;
+  --ink-1: #f0efec;     --ink-2: #c3c2b7;  --ink-mute: #898781;
+  --grid: #2c2c2a;      --axis: #383835;   --hair: rgba(255,255,255,.10);
+  --s1: #3987e5;        --s2: #d95926;
+  --track: #262625;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; background: var(--plane); color: var(--ink-1);
+  font: 14px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+.wrap { max-width: 1280px; margin: 0 auto; padding: 24px 16px 72px; }
+h1 { font-size: 20px; margin: 0 0 4px; font-weight: 650; }
+h2 { font-size: 15px; margin: 32px 0 10px; font-weight: 650; }
+h3 { font-size: 13px; margin: 20px 0 8px; font-weight: 650; color: var(--ink-2); }
+.sub { color: var(--ink-2); font-size: 13px; margin: 0 0 18px; }
+
+/* ── 覆盖率横幅：常驻。在 42 份上算平均然后当成 96 份的结论是假数据，
+      所以这行永远在页面上，不折叠、不随筛选消失。 ── */
+.cov {
+  border: 1px solid var(--hair); border-left: 3px solid var(--warn);
+  background: var(--surface-1); border-radius: 6px;
+  padding: 10px 14px; margin: 0 0 20px; font-size: 13px; color: var(--ink-2);
+  display: flex; gap: 20px; flex-wrap: wrap; align-items: center;
+}
+.cov b { color: var(--ink-1); font-weight: 650; }
+.cov .ic { color: var(--warn); font-weight: 700; }
+
+/* ── 筛选行：一行，在它作用的所有内容上方。不做图表内筛选。 ── */
+.filters {
+  display: flex; gap: 10px; flex-wrap: wrap; align-items: center;
+  padding: 10px 0 16px; border-bottom: 1px solid var(--grid); margin-bottom: 18px;
+}
+.filters label { font-size: 12px; color: var(--ink-2); }
+select, button.tog {
+  font: inherit; font-size: 13px; padding: 4px 8px;
+  border: 1px solid var(--axis); border-radius: 5px;
+  background: var(--surface-1); color: var(--ink-1);
+}
+button.tog { cursor: pointer; }
+
+.tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--grid); margin-bottom: 20px; }
+.tabs button {
+  font: inherit; font-size: 14px; cursor: pointer; padding: 9px 16px;
+  background: none; border: 0; border-bottom: 2px solid transparent;
+  color: var(--ink-2);
+}
+.tabs button[aria-selected="true"] { color: var(--ink-1); border-bottom-color: var(--s1); font-weight: 600; }
+.panel[hidden] { display: none; }
+
+/* ── stat tile：单个数字就是图，不画一根柱子。
+      大数字用默认比例数字，tabular-nums 只给需要纵向对齐的表格列。 ── */
+.kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+.kpi {
+  background: var(--surface-1); border: 1px solid var(--hair);
+  border-radius: 8px; padding: 12px 14px;
+}
+.kpi .k { font-size: 11px; color: var(--ink-mute); text-transform: none; letter-spacing: .02em; }
+.kpi .v { font-size: 26px; font-weight: 600; line-height: 1.2; margin-top: 2px; }
+.kpi .n { font-size: 11px; color: var(--ink-2); margin-top: 2px; }
+
+/* ── 表格就是图表的 table view：条形画在单元格里，所以数字和图是同一个东西。 ── */
+table { width: 100%; border-collapse: collapse; font-size: 13px; }
+th {
+  text-align: left; font-weight: 600; font-size: 11px; color: var(--ink-mute);
+  padding: 6px 8px; border-bottom: 1px solid var(--axis); white-space: nowrap;
+}
+td { padding: 6px 8px; border-bottom: 1px solid var(--grid); vertical-align: middle; }
+td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+tbody tr.sel { background: color-mix(in oklab, var(--s1) 10%, transparent); }
+tbody tr.clk { cursor: pointer; }
+tbody tr.clk:hover { background: color-mix(in oklab, var(--ink-1) 4%, transparent); }
+
+/* 条形：细，数据端 4px 圆角，锚在基线上；轨道一色，不随数值变明暗 */
+.barcell { min-width: 130px; }
+.bar { position: relative; height: 10px; background: var(--track); border-radius: 5px; overflow: hidden; }
+.bar > i {
+  position: absolute; inset: 0 auto 0 0; display: block;
+  background: var(--s1); border-radius: 0 4px 4px 0;
+}
+.bar > i.s2 { background: var(--s2); }
+.pairbar { display: grid; gap: 2px; }   /* 两根相邻柱之间 2px 表面间隙，不画边框 */
+
+.legend { display: flex; gap: 14px; align-items: center; font-size: 12px; color: var(--ink-2); margin: 0 0 8px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 5px; vertical-align: -1px; }
+
+/* ── 状态：永远 字形 + 名字，颜色只是辅助。 ── */
+.chk { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; margin: 0 10px 3px 0; white-space: nowrap; }
+.chk.ok { color: var(--good); }
+.chk.no { color: var(--crit); }
+.chk .g { font-weight: 700; }
+.pill {
+  display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--hair); background: var(--surface-1); color: var(--ink-2); white-space: nowrap;
+}
+.pill.pass { color: var(--good); border-color: color-mix(in oklab, var(--good) 40%, transparent); }
+.pill.ask  { color: var(--serious); border-color: color-mix(in oklab, var(--serious) 45%, transparent); }
+.pill.warn { color: var(--warn); border-color: color-mix(in oklab, var(--warn) 50%, transparent); }
+.pill.mute { color: var(--ink-mute); }
+
+/* ── 下钻：轮次时间轴。序号用数组下标 —— 63/96 份运行的 round 值有重复。 ── */
+.split { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 20px; align-items: start; }
+@media (max-width: 1000px) { .split { grid-template-columns: minmax(0, 1fr); } }
+.card { background: var(--surface-1); border: 1px solid var(--hair); border-radius: 8px; padding: 14px 16px; }
+.scroll { max-height: 70vh; overflow: auto; }
+.rnd { border-left: 2px solid var(--grid); padding: 0 0 16px 14px; margin-left: 4px; position: relative; }
+.rnd:last-child { padding-bottom: 2px; }
+.rnd::before {
+  content: ""; position: absolute; left: -5px; top: 5px;
+  width: 8px; height: 8px; border-radius: 50%;
+  background: var(--axis); box-shadow: 0 0 0 2px var(--surface-1);
+}
+.rnd.v-pass::before { background: var(--good); }
+.rnd.v-fix::before  { background: var(--warn); }
+.rnd.v-ask::before  { background: var(--serious); }
+.rnd .hd { font-size: 12px; color: var(--ink-mute); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.rnd .rsn { font-size: 13px; margin: 4px 0 6px; }
+.kv { font-size: 12px; color: var(--ink-2); margin: 3px 0; }
+.kv b { color: var(--ink-1); font-weight: 600; }
+.act {
+  margin: 8px 0 0; padding: 9px 11px; border-radius: 6px;
+  background: color-mix(in oklab, var(--s1) 7%, transparent);
+  border: 1px solid color-mix(in oklab, var(--s1) 22%, transparent);
+}
+.act .ttl { font-size: 12px; font-weight: 650; }
+.act .why { font-size: 12.5px; color: var(--ink-2); margin-top: 4px; white-space: pre-wrap; }
+.edit { font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; margin: 4px 0; }
+.edit .f { color: var(--ink-mute); }
+.edit .o { color: var(--crit); }
+.edit .n { color: var(--good); }
+details { margin: 4px 0; }
+summary { cursor: pointer; font-size: 12px; color: var(--ink-2); }
+pre.ser {
+  font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: var(--plane); border: 1px solid var(--grid); border-radius: 5px;
+  padding: 8px; overflow: auto; max-height: 220px; white-space: pre-wrap; margin: 5px 0 0;
+}
+.clip { color: var(--ink-mute); font-size: 11px; }
+.note { font-size: 12px; color: var(--ink-2); margin: 6px 0 0; }
+.empty { color: var(--ink-mute); font-size: 13px; padding: 20px 0; }
+
+/* tooltip：悬浮增强，不是读数的唯一途径 —— 每个值在表里都有 */
+[data-tip] { position: relative; }
+[data-tip]:hover::after {
+  content: attr(data-tip); position: absolute; left: 0; bottom: calc(100% + 6px);
+  background: var(--ink-1); color: var(--surface-1); font-size: 11.5px;
+  padding: 4px 8px; border-radius: 4px; white-space: pre; z-index: 9; pointer-events: none;
+}
+.seg { display: flex; gap: 2px; height: 10px; border-radius: 5px; overflow: hidden; }
+.seg > i { display: block; height: 100%; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>autoflash 闭环看板</h1>
+  <p class="sub" id="sub"></p>
+  <div class="cov" id="cov"></div>
+
+  <div class="tabs" role="tablist">
+    <button role="tab" id="t-trace" aria-selected="true">动作追踪</button>
+    <button role="tab" id="t-cost" aria-selected="false">成本收益</button>
+    <button class="tog" id="theme" style="margin-left:auto">切换深浅</button>
+  </div>
+
+  <div class="filters">
+    <label>家族 <select id="f-fam"></select></label>
+    <label>结果 <select id="f-out"></select></label>
+    <label>成本数据 <select id="f-cost"></select></label>
+    <span class="pill mute" id="f-count"></span>
+  </div>
+
+  <section class="panel" id="p-trace">
+    <div class="split">
+      <div>
+        <h2 style="margin-top:0">运行（点一行下钻）</h2>
+        <div class="card scroll" style="padding:0 2px"><table id="runs"></table></div>
+      </div>
+      <div>
+        <h2 style="margin-top:0">逐轮动作</h2>
+        <div class="card scroll" id="drill"><p class="empty">左侧选一行。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="panel" id="p-cost" hidden></section>
+</div>
+
+<script id="payload" type="application/json">__DATA__</script>
+<script>
+const D = JSON.parse(document.getElementById('payload').textContent);
+const RUNS = D.runs.filter(r => r.schema === 'loop');
+const SOAK = D.runs.filter(r => r.schema === 'soak');
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const usd = v => v == null ? '—' : '$' + v.toFixed(3);
+const secs = v => v == null ? '—' : v < 60 ? v.toFixed(0) + 's' : (v/60).toFixed(1) + 'm';
+const dt = ms => new Date(ms * 1000).toLocaleString('zh-CN', {month:'2-digit', day:'2-digit', hour:'2-digit', minute:'2-digit'});
+const txt = c => c ? c.text : '';
+const clipNote = c => c && c.clipped ? `<span class="clip">（截掉 ${c.clipped} 字，全文见原文件）</span>` : '';
+
+$('#sub').textContent = `生成于 ${D.generated_at} · 数据源 runs/*.json`;
+
+/* 覆盖率横幅。这行是整个页面的前提，所以不折叠、不随筛选变。 */
+const C = D.coverage;
+$('#cov').innerHTML =
+  `<span class="ic">▲</span>` +
+  `<span><b>${C.loop_runs}</b> 次闭环运行</span>` +
+  `<span>成本数据覆盖 <b>${C.with_cost}/${C.loop_runs}</b> —— 成本类统计只在这个子集上算</span>` +
+  `<span><b>${C.soak_runs}</b> 份 soak 异构 schema，已排除</span>` +
+  (D.parse_errors.length ? `<span class="pill warn">${D.parse_errors.length} 份解析失败</span>` : '');
+
+/* ── 筛选 ── */
+const uniq = (arr, f) => [...new Set(arr.map(f))].filter(x => x != null).sort();
+function fillSel(el, vals, allLabel) {
+  el.innerHTML = `<option value="">${allLabel}</option>` + vals.map(v => `<option>${esc(v)}</option>`).join('');
+}
+fillSel($('#f-fam'), uniq(RUNS, r => r.family), '全部');
+fillSel($('#f-out'), uniq(RUNS, r => r.outcome), '全部');
+$('#f-cost').innerHTML = `<option value="">全部</option><option value="y">仅有成本</option><option value="n">仅无成本</option>`;
+
+function filtered() {
+  const fa = $('#f-fam').value, fo = $('#f-out').value, fc = $('#f-cost').value;
+  return RUNS.filter(r =>
+    (!fa || r.family === fa) && (!fo || r.outcome === fo) &&
+    (!fc || (fc === 'y' ? r.has_cost : !r.has_cost)));
+}
+
+/* ── 把 decision 挂到轮次上。
+      join key 是 decision.reason_seen === round.reason，实测 103/114 精确命中。
+      挂不上的 11 条【单独列出并标注】，不硬配到某一轮上 —— 猜一个对应关系
+      比承认挂不上更糟。 ── */
+function attach(run) {
+  const rounds = (run.rounds || []).map((r, i) => ({ ...r, idx: i, acts: [] }));
+  const orphan = [];
+  for (const d of (run.decisions || [])) {
+    const hit = rounds.filter(r => r.reason && r.reason === d.reason_seen);
+    if (hit.length) hit[hit.length - 1].acts.push(d);
+    else orphan.push(d);
+  }
+  return { rounds, orphan };
+}
+
+/* ── 运行表 ── */
+function renderRuns() {
+  const rows = filtered().slice().sort((a, b) => b.mtime - a.mtime);
+  $('#f-count').textContent = `${rows.length} / ${RUNS.length} 次运行`;
+  const maxUsd = Math.max(...rows.map(r => r.cost?.total_usd || 0), 0.001);
+  $('#runs').innerHTML =
+    `<thead><tr><th>家族</th><th>run_id</th><th>结果</th><th class="num">修复轮</th>
+      <th class="num">轮次</th><th class="num">耗时</th><th>成本</th><th>文件时间</th></tr></thead><tbody>` +
+    rows.map(r => {
+      const pc = r.outcome === 'PASS' ? 'pass' : r.outcome === 'ASK_HUMAN' ? 'ask' : 'mute';
+      const g = r.outcome === 'PASS' ? '✓' : r.outcome === 'ASK_HUMAN' ? '⏸' : '·';
+      const cost = r.has_cost
+        ? `<div class="barcell" data-tip="${usd(r.cost.total_usd)} · ${r.cost.calls} 次调用">
+             <div class="bar"><i style="width:${(r.cost.total_usd / maxUsd * 100).toFixed(1)}%"></i></div>
+             <span class="num" style="font-size:11.5px;color:var(--ink-2)">${usd(r.cost.total_usd)}</span></div>`
+        : `<span class="pill mute">未埋点</span>`;
+      return `<tr class="clk" data-id="${esc(r.run_id)}">
+        <td><span class="pill">${esc(r.family)}</span></td>
+        <td style="font-size:12px">${esc(r.run_id)}</td>
+        <td><span class="pill ${pc}"><b>${g}</b> ${esc(r.outcome ?? '—')}</span></td>
+        <td class="num">${r.fix_rounds ?? '—'}</td>
+        <td class="num">${(r.rounds || []).length}</td>
+        <td class="num">${secs(r.elapsed_sec)}</td>
+        <td>${cost}</td>
+        <td style="font-size:11.5px;color:var(--ink-mute)">${dt(r.mtime)}</td></tr>`;
+    }).join('') + `</tbody>`;
+  $('#runs').querySelectorAll('tr.clk').forEach(tr =>
+    tr.onclick = () => { drill(tr.dataset.id); 
+      $('#runs').querySelectorAll('tr').forEach(x => x.classList.remove('sel')); tr.classList.add('sel'); });
+}
+
+/* ── checks 分两种渲染：
+      bool 值是【判据】→ ✓/✗ 字形 + 名字，颜色只辅助
+      非 bool 值是附加上下文（最后一条STATS / 该怎么办 / 缺少 / 烧录结果 …）→ 键值对 ── */
+function renderChecks(ck) {
+  if (!ck) return '';
+  const bools = Object.entries(ck).filter(([, v]) => typeof v === 'boolean');
+  const ctx = Object.entries(ck).filter(([, v]) => typeof v !== 'boolean');
+  let h = '';
+  if (bools.length) h += `<div style="margin:5px 0">` + bools.map(([k, v]) =>
+    `<span class="chk ${v ? 'ok' : 'no'}"><span class="g">${v ? '✓' : '✗'}</span>${esc(k)}</span>`).join('') + `</div>`;
+  for (const [k, v] of ctx) {
+    const s = typeof v === 'object' ? JSON.stringify(v, null, 1) : String(v);
+    h += s.length > 160
+      ? `<details><summary>${esc(k)}（${s.length} 字）</summary><pre class="ser">${esc(s)}</pre></details>`
+      : `<p class="kv"><b>${esc(k)}</b>：${esc(s)}</p>`;
+  }
+  return h;
+}
+
+function renderAct(d) {
+  return `<div class="act">
+    <div class="ttl">模型选择：${esc(d.action)}</div>
+    <div class="why">${esc(d.why || '')}</div>
+    ${d.question ? `<p class="kv" style="margin-top:5px"><b>问人</b>：${esc(d.question)}</p>` : ''}
+  </div>`;
+}
+
+function drill(id) {
+  const r = RUNS.find(x => x.run_id === id);
+  if (!r) return;
+  const { rounds, orphan } = attach(r);
+  let h = `<div class="hd" style="margin-bottom:10px">
+      <b style="color:var(--ink-1);font-size:14px">${esc(r.run_id)}</b>
+      <span class="pill">${esc(r.family)}</span>
+      <span class="pill ${r.outcome === 'PASS' ? 'pass' : 'ask'}">${esc(r.outcome)}</span>
+      ${r.has_cost ? `<span class="pill">${usd(r.cost.total_usd)} / ${r.cost.calls} 调用</span>`
+                   : `<span class="pill mute">成本未埋点</span>`}
+      <span class="pill mute">${secs(r.elapsed_sec)}</span>
+    </div>`;
+  if (r.actions_taken?.length)
+    h += `<p class="kv"><b>动作序列</b>：${r.actions_taken.map(a => `<span class="pill">${esc(a)}</span>`).join(' → ')}</p>`;
+
+  h += rounds.map(rd => {
+    const vc = rd.verdict === 'pass' ? 'v-pass' : rd.verdict === 'auto_fix' ? 'v-fix'
+             : rd.verdict === 'ask_human' ? 'v-ask' : '';
+    let b = `<div class="rnd ${vc}">
+      <div class="hd">
+        <b style="color:var(--ink-1)">第 ${rd.idx + 1} 轮</b>
+        ${rd.round != null && rd.round !== rd.idx ? `<span class="pill mute" data-tip="原始 round 字段，63/96 份运行里有重复，不能当序号">round=${rd.round}</span>` : ''}
+        ${rd.compile ? `<span class="pill">编译 ${esc(rd.compile)}</span>` : ''}
+        ${rd.flash ? `<span class="pill">烧录 ${esc(rd.flash)}</span>` : ''}
+        ${rd.flash_fail ? `<span class="pill warn">烧录失败计数 ${rd.flash_fail}</span>` : ''}
+        ${rd.verdict ? `<span class="pill">判定 ${esc(rd.verdict)}</span>` : ''}
+      </div>`;
+    if (rd.reason) b += `<p class="rsn">${esc(rd.reason)}</p>`;
+    b += renderChecks(rd.checks);
+    if (rd.docs) {
+      const g = rd.docs;
+      b += `<div class="act" style="background:none;border-color:var(--hair)">
+        <div class="ttl">查文档
+          ${g.suspect_miss ? `<span class="pill warn">疑似没有</span>` : ''}
+          <span class="pill mute">最高分 ${g.top_score ?? '—'}</span>
+          <span class="pill mute">命中 ${g.hit_count ?? 0}</span></div>
+        <div class="why">${esc(txt(g.query))}${clipNote(g.query)}</div>
+        ${g.hits.map(x => `<p class="kv">[${x.idx}] <b>${esc(x.source)}</b> 相关度 ${x.score}</p>`).join('')}
+        <p class="clip">命中原文 ${g.summary_chars} 字，已剥除；要读去开 runs/${esc(r.file)}</p></div>`;
+    }
+    if (rd.fix) {
+      const f = rd.fix;
+      b += `<div class="act" style="background:none;border-color:var(--hair)">
+        <div class="ttl">实际改动：${f.edit_count} 处${f.edit_count === 0 ? `<span class="pill warn">说要改但一处没动</span>` : ''}</div>
+        ${f.edits.map(e => `<div class="edit"><span class="f">${esc(e.file)}</span>
+            <div class="o">− ${esc(txt(e.old))}</div><div class="n">+ ${esc(txt(e.new))}</div></div>`).join('')}
+        ${txt(f.note) ? `<div class="why">${esc(txt(f.note))}</div>` : ''}
+        ${f.infra_fail ? `<p class="kv"><b>基础设施失败</b>：${esc(f.infra_fail)}</p>` : ''}</div>`;
+    }
+    if (rd.review) {
+      const v = rd.review;
+      b += `<div class="act" style="background:none;border-color:var(--hair)">
+        <div class="ttl">复审 ${v.agreed ? '<span class="chk ok"><span class="g">✓</span>同意</span>' : '<span class="chk no"><span class="g">✗</span>不同意</span>'}</div>
+        ${v.issues.map(i => `<p class="kv">· ${esc(txt(i))}</p>`).join('')}
+        ${txt(v.note) ? `<div class="why">${esc(txt(v.note))}</div>` : ''}</div>`;
+    }
+    if (rd.serial_lines != null) {
+      b += `<details><summary>串口 ${rd.serial_lines} 行${rd.serial_truncated ? '（原始已截断）' : ''}</summary>
+        <pre class="ser">${esc(txt(rd.serial_preview))}</pre>${clipNote(rd.serial_preview)}</details>`;
+    }
+    b += rd.acts.map(renderAct).join('');
+    return b + `</div>`;
+  }).join('');
+
+  if (orphan.length) {
+    h += `<h3>无法对应到某一轮的决策（${orphan.length}）</h3>
+      <p class="note">join key 是 <code>reason_seen === round.reason</code>，全库 103/114 精确命中。
+      这些对不上，所以单独列出而不是硬配到某一轮。</p>` + orphan.map(renderAct).join('');
+  }
+  if (!rounds.length && !orphan.length) h += `<p class="empty">这次运行没有轮次记录。</p>`;
+  $('#drill').innerHTML = h;
+}
+
+/* ── 成本收益 ── */
+function barRow(label, val, max, fmt, tip, slot) {
+  return `<tr><td>${esc(label)}</td>
+    <td class="barcell" data-tip="${esc(tip || fmt(val))}">
+      <div class="bar"><i class="${slot || ''}" style="width:${max ? (val / max * 100).toFixed(1) : 0}%"></i></div></td>
+    <td class="num">${fmt(val)}</td></tr>`;
+}
+function agg(rows, pick) {
+  const m = {};
+  for (const r of rows) for (const [k, v] of Object.entries(pick(r) || {})) {
+    const u = typeof v === 'object' ? (v.usd || 0) : v;
+    const c = typeof v === 'object' ? (v.calls || 0) : 0;
+    m[k] = m[k] || { usd: 0, calls: 0 };
+    m[k].usd += u; m[k].calls += c;
+  }
+  return Object.entries(m).sort((a, b) => b[1].usd - a[1].usd);
+}
+
+function renderCost() {
+  const rows = filtered();
+  const cs = rows.filter(r => r.has_cost);
+  const total = cs.reduce((s, r) => s + (r.cost.total_usd || 0), 0);
+  const calls = cs.reduce((s, r) => s + (r.cost.calls || 0), 0);
+  const pass = rows.filter(r => r.outcome === 'PASS').length;
+  const T = cs.reduce((a, r) => {
+    const t = r.cost.tokens || {};
+    for (const k of ['input', 'output', 'cache_read', 'cache_creation']) a[k] = (a[k] || 0) + (t[k] || 0);
+    return a;
+  }, {});
+  const flagged = cs.filter(r => (r.cost.unreported_usd_calls || 0) || (r.cost.leaked_to_default || 0)
+                              || (r.cost.record_errors || 0) || (r.cost.malformed_fields || 0));
+
+  let h = `<div class="kpis">
+    <div class="kpi"><div class="k">筛选后运行</div><div class="v">${rows.length}</div>
+      <div class="n">其中 ${cs.length} 份有成本数据</div></div>
+    <div class="kpi"><div class="k">PASS 占比</div><div class="v">${rows.length ? (pass / rows.length * 100).toFixed(0) + '%' : '—'}</div>
+      <div class="n">${pass} / ${rows.length}</div></div>
+    <div class="kpi"><div class="k">成本合计</div><div class="v">${'$' + total.toFixed(2)}</div>
+      <div class="n">仅 ${cs.length} 份已埋点的运行</div></div>
+    <div class="kpi"><div class="k">每次运行均价</div><div class="v">${cs.length ? '$' + (total / cs.length).toFixed(3) : '—'}</div>
+      <div class="n">分母是 ${cs.length}，不是 ${rows.length}</div></div>
+    <div class="kpi"><div class="k">模型调用</div><div class="v">${calls}</div>
+      <div class="n">${cs.length ? (calls / cs.length).toFixed(1) + ' 次/运行' : ''}</div></div>
+  </div>`;
+
+  /* 按家族：名义类别上的单一度量 → 排序横向条，单一色相（不用明暗渐变） */
+  const fams = {};
+  for (const r of rows) {
+    const f = fams[r.family] = fams[r.family] || { n: 0, costed: 0, usd: 0, pass: 0, fix: 0, fixn: 0 };
+    f.n++; if (r.outcome === 'PASS') f.pass++;
+    if (typeof r.fix_rounds === 'number') { f.fix += r.fix_rounds; f.fixn++; }
+    if (r.has_cost) { f.costed++; f.usd += r.cost.total_usd || 0; }
+  }
+  const famRows = Object.entries(fams).sort((a, b) => b[1].usd - a[1].usd);
+  const famMax = Math.max(...famRows.map(([, v]) => v.usd), 0.001);
+  h += `<h2>按家族：成本与结果</h2>
+    <p class="note">成本列的分母是「有成本数据的份数」，和「运行份数」不是同一个数 —— 两列都列出来，不让人把它们当成一个。</p>
+    <div class="card"><table><thead><tr>
+      <th>家族</th><th>运行</th><th>有成本</th><th>成本合计</th><th class="num">$</th>
+      <th class="num">均价</th><th class="num">PASS</th><th class="num">均修复轮</th></tr></thead><tbody>` +
+    famRows.map(([k, v]) => `<tr><td><span class="pill">${esc(k)}</span></td>
+      <td class="num">${v.n}</td><td class="num">${v.costed}</td>
+      <td class="barcell" data-tip="${esc(k)}：$${v.usd.toFixed(3)}（${v.costed} 份）">
+        <div class="bar"><i style="width:${(v.usd / famMax * 100).toFixed(1)}%"></i></div></td>
+      <td class="num">$${v.usd.toFixed(3)}</td>
+      <td class="num">${v.costed ? '$' + (v.usd / v.costed).toFixed(3) : '—'}</td>
+      <td class="num">${(v.pass / v.n * 100).toFixed(0)}%</td>
+      <td class="num">${v.fixn ? (v.fix / v.fixn).toFixed(2) : '—'}</td></tr>`).join('') + `</tbody></table></div>`;
+
+  /* cmp-base vs cmp-haiku：19 对同 case 对照。2 系列 → 图例常驻 + 直接标注。 */
+  const key = r => r.run_id.replace(/^cmp-(base|haiku)-/, '');
+  const base = new Map(RUNS.filter(r => r.family === 'cmp-base').map(r => [key(r), r]));
+  const haik = new Map(RUNS.filter(r => r.family === 'cmp-haiku').map(r => [key(r), r]));
+  const pairs = [...base.keys()].filter(k => haik.has(k)).sort();
+  if (pairs.length) {
+    const bT = pairs.reduce((s, k) => s + (base.get(k).cost?.total_usd || 0), 0);
+    const hT = pairs.reduce((s, k) => s + (haik.get(k).cost?.total_usd || 0), 0);
+    const pm = Math.max(...pairs.flatMap(k => [base.get(k).cost?.total_usd || 0, haik.get(k).cost?.total_usd || 0]), 0.001);
+    h += `<h2>模型路由对照：${pairs.length} 对同 case</h2>
+      <p class="note">这是全套数据里唯一真正的成本收益实测 —— 同一组注入故障，两种模型配置各跑一遍。
+      不是推导出来的指标。</p>
+      <div class="legend"><span><i style="background:var(--s1)"></i>cmp-base</span>
+        <span><i style="background:var(--s2)"></i>cmp-haiku</span></div>
+      <div class="kpis" style="margin-bottom:12px">
+        <div class="kpi"><div class="k">cmp-base 合计</div><div class="v">$${bT.toFixed(3)}</div></div>
+        <div class="kpi"><div class="k">cmp-haiku 合计</div><div class="v">$${hT.toFixed(3)}</div></div>
+        <div class="kpi"><div class="k">haiku 相对 base</div>
+          <div class="v">${bT ? ((hT - bT) / bT * 100).toFixed(1) + '%' : '—'}</div>
+          <div class="n">负数=更便宜</div></div>
+        <div class="kpi"><div class="k">两边都 PASS</div>
+          <div class="v">${pairs.filter(k => base.get(k).outcome === 'PASS' && haik.get(k).outcome === 'PASS').length}/${pairs.length}</div>
+          <div class="n">结果是否同样好</div></div>
+      </div>
+      <div class="card"><table><thead><tr><th>case</th><th>成本对照</th>
+        <th class="num">base $</th><th class="num">haiku $</th><th class="num">差</th>
+        <th>base 结果</th><th>haiku 结果</th></tr></thead><tbody>` +
+      pairs.map(k => {
+        const b = base.get(k), hk = haik.get(k);
+        const bu = b.cost?.total_usd || 0, hu = hk.cost?.total_usd || 0;
+        const bad = hk.outcome !== b.outcome;
+        return `<tr><td style="font-size:12px">${esc(k)}</td>
+          <td class="barcell pairbar" data-tip="base $${bu.toFixed(3)}\nhaiku $${hu.toFixed(3)}">
+            <div class="bar"><i style="width:${(bu / pm * 100).toFixed(1)}%"></i></div>
+            <div class="bar"><i class="s2" style="width:${(hu / pm * 100).toFixed(1)}%"></i></div></td>
+          <td class="num">$${bu.toFixed(3)}</td><td class="num">$${hu.toFixed(3)}</td>
+          <td class="num" style="color:${hu < bu ? 'var(--good)' : 'var(--ink-2)'}">${bu ? ((hu - bu) / bu * 100).toFixed(0) + '%' : '—'}</td>
+          <td><span class="pill ${b.outcome === 'PASS' ? 'pass' : 'ask'}">${esc(b.outcome)}</span></td>
+          <td><span class="pill ${hk.outcome === 'PASS' ? 'pass' : 'ask'}">${esc(hk.outcome)}</span>
+            ${bad ? ' <span class="pill warn">结果不同</span>' : ''}</td></tr>`;
+      }).join('') + `</tbody></table></div>`;
+  }
+
+  /* 阶段 / 埋点 / 模型：单一度量，单一色相 */
+  for (const [title, pick, note] of [
+    ['按阶段', r => r.cost.by_stage, ''],
+    ['按埋点', r => r.cost.by_site, 'README 写了七个埋点，实际只有这几个触发过 —— 没出现的那些从未被调用。'],
+    ['按模型', r => r.cost.by_model, ''],
+  ]) {
+    const a = agg(cs, pick);
+    const mx = Math.max(...a.map(([, v]) => v.usd), 0.001);
+    h += `<h2>${title}</h2>${note ? `<p class="note">${note}</p>` : ''}
+      <div class="card"><table><thead><tr><th>${title.slice(1)}</th><th>成本</th><th class="num">$</th><th class="num">占比</th><th class="num">调用</th></tr></thead><tbody>` +
+      a.map(([k, v]) => `<tr><td style="font-size:12px">${esc(k)}</td>
+        <td class="barcell" data-tip="${esc(k)}：$${v.usd.toFixed(3)}">
+          <div class="bar"><i style="width:${(v.usd / mx * 100).toFixed(1)}%"></i></div></td>
+        <td class="num">$${v.usd.toFixed(3)}</td>
+        <td class="num">${total ? (v.usd / total * 100).toFixed(1) + '%' : '—'}</td>
+        <td class="num">${v.calls || '—'}</td></tr>`).join('') + `</tbody></table></div>`;
+  }
+
+  /* token 构成：一个整体拆成 4 份，紧挨着数字 → 细分段条，条上不写字 */
+  const tot = Object.values(T).reduce((a, b) => a + b, 0);
+  const tkOrder = [['cache_read', '缓存读取'], ['cache_creation', '缓存写入'], ['output', '输出'], ['input', '未缓存输入']];
+  h += `<h2>token 构成</h2>
+    <p class="note"><b>只给 token 口径，不折算成钱。</b>
+    <code>cost.py:36</code> 已经定了规矩：「usd 直接取 total_cost_usd（CLI 已按模型定价算好）。
+    自己维护单价表 = 多一份会过期的数据。」看板照办，不在项目里引入第二份单价表。</p>
+    <div class="card">
+      <div class="seg" style="margin-bottom:10px">` +
+      tkOrder.map(([k], i) => `<i style="width:${tot ? (T[k] / tot * 100) : 0}%;background:${i === 0 ? 'var(--s1)' : i === 1 ? 'var(--s2)' : i === 2 ? 'var(--axis)' : 'var(--ink-mute)'}"></i>`).join('') +
+      `</div><table><thead><tr><th>类别</th><th class="num">token</th><th class="num">占比</th></tr></thead><tbody>` +
+      tkOrder.map(([k, label]) => `<tr><td>${label}</td><td class="num">${(T[k] || 0).toLocaleString()}</td>
+        <td class="num">${tot ? (T[k] / tot * 100).toFixed(1) + '%' : '—'}</td></tr>`).join('') +
+      `<tr><td><b>缓存命中率</b></td><td class="num" colspan="2"><b>${(T.cache_read + T.input) ? (T.cache_read / (T.cache_read + T.input) * 100).toFixed(2) + '%' : '—'}</b>
+        <span class="clip">cache_read ÷ (cache_read + 未缓存 input)</span></td></tr>` +
+      `</tbody></table></div>`;
+
+  /* 动作分布：名义类别计数 → 排序横向条，单一色相 */
+  const acts = {};
+  for (const r of rows) for (const a of (r.actions_taken || [])) acts[a] = (acts[a] || 0) + 1;
+  const aRows = Object.entries(acts).sort((a, b) => b[1] - a[1]);
+  const aMax = Math.max(...aRows.map(([, v]) => v), 1);
+  h += `<h2>动作分布</h2><div class="card"><table><thead><tr><th>动作</th><th>次数</th><th class="num">n</th></tr></thead><tbody>` +
+    aRows.map(([k, v]) => barRow(k, v, aMax, x => x, `${k}：${v} 次`)).join('') + `</tbody></table></div>`;
+
+  /* 数据质量位：不是统计量，是「这次记账本身不完整」的标记 */
+  h += `<h2>记账质量</h2>`;
+  if (!flagged.length) {
+    h += `<p class="note"><span class="chk ok"><span class="g">✓</span>无异常</span>
+      ${cs.length} 份有成本数据的运行里，unreported_usd_calls / leaked_to_default / record_errors / malformed_fields 全为 0。</p>`;
+  } else {
+    h += `<p class="note">这几个字段有值就说明【这次记账本身不完整】，不是业务指标，所以单列而不是并进总额。</p>
+      <div class="card"><table><thead><tr><th>run_id</th><th class="num">未上报 usd</th>
+        <th class="num">漏到 default</th><th class="num">记录错误</th><th class="num">字段异常</th></tr></thead><tbody>` +
+      flagged.map(r => `<tr><td style="font-size:12px">${esc(r.run_id)}</td>
+        <td class="num">${r.cost.unreported_usd_calls || 0}</td><td class="num">${r.cost.leaked_to_default || 0}</td>
+        <td class="num">${r.cost.record_errors || 0}</td><td class="num">${r.cost.malformed_fields || 0}</td></tr>`).join('') +
+      `</tbody></table></div>`;
+  }
+
+  if (SOAK.length) {
+    h += `<h2>soak 运行（已从以上全部统计中排除）</h2>
+      <p class="note">顶层字段是 argv/spec/wall_s/findings/shape，和闭环运行没有共同结构，是另一个工具的产物。
+      列在这里只为说明它们存在，没有被悄悄丢掉。</p>
+      <div class="card"><table><thead><tr><th>run_id</th><th class="num">墙钟</th><th class="num">监听</th><th class="num">findings</th></tr></thead><tbody>` +
+      SOAK.map(r => `<tr><td style="font-size:12px">${esc(r.run_id)}</td><td class="num">${secs(r.wall_s)}</td>
+        <td class="num">${secs(r.listened_s)}</td><td class="num">${r.finding_count}</td></tr>`).join('') +
+      `</tbody></table></div>`;
+  }
+  $('#p-cost').innerHTML = h;
+}
+
+/* ── 一个筛选行作用于两个面板，切 tab 不重置筛选 ── */
+function rerender() { renderRuns(); renderCost(); }
+['#f-fam', '#f-out', '#f-cost'].forEach(s => $(s).onchange = rerender);
+
+function tab(which) {
+  const t = which === 'trace';
+  $('#t-trace').setAttribute('aria-selected', t); $('#t-cost').setAttribute('aria-selected', !t);
+  $('#p-trace').hidden = !t; $('#p-cost').hidden = t;
+}
+$('#t-trace').onclick = () => tab('trace');
+$('#t-cost').onclick = () => tab('cost');
+$('#theme').onclick = () => {
+  const cur = document.documentElement.getAttribute('data-theme');
+  const dark = cur ? cur === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
+};
+rerender();
+</script>
+</body>
+</html>

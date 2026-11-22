@@ -11,3 +11,8 @@ venv/
 eval/results/
 docs_cache/
 graph.py.bak-workflow
+
+# 看板产物：322KB，每次重新生成都会全量变化，进历史只会膨胀仓库。
+# 要看就跑 python3 tools/build_dashboard.py
+dashboard.html
+tools/dashboard_data.json
