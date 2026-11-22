@@ -74,6 +74,11 @@ def build_record(final: dict, elapsed: float, run_id: str, cost_section: dict) -
         # （agent 每次选了什么动作、为什么选它）
         "decisions": final.get("decisions", []),
         "actions_taken": [d.get("action") for d in final.get("decisions", [])],
+        # ★ 2026-11-22：节点路径。看板的流程图靠它高亮当前节点。
+        # 和 rounds/decisions 的区别：那两个记「发生了什么结果」，这个记「走了哪条路」。
+        # 从前者反推后者必然有猜的成分（「读串口」和「再采数据」是同一个函数，
+        # 取证/等人/查文档的回边也留不下痕迹），所以记下来、不反推。
+        "trace": final.get("trace", []),
         # ★ 成本：只进 runs/，不进 State / rounds —— 不会被 memory 带进下一轮 prompt，
         # 也不会被 run_eval.py 抄进 eval 结果（eval/ 口径冻结）
         "cost": cost_section,

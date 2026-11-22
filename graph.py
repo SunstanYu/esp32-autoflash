@@ -20,8 +20,10 @@
 """
 from __future__ import annotations
 
+import functools
 import operator
 import os
+import time
 from typing import Annotated, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -84,6 +86,16 @@ class S(TypedDict, total=False):
     # --- 累积型：跨轮历史（评测的数据源）---
     rounds: Annotated[list, operator.add]     # 每轮一条结构化记录
     decisions: Annotated[list, operator.add]  # 每次诊断决策，评测「决策质量」用
+    # ★ 2026-11-22：节点路径。每进一个节点追加一条。
+    #
+    # 【为什么 rounds/decisions 不够】那两个记的是「发生了什么结果」，
+    # 不是「走了哪条路」。想从它们反推路径必然有猜的成分：
+    #   · 「读串口」和「再采数据」在 build() 里是【同一个函数】n_read_serial，
+    #     结果里留不下区别
+    #   · 「取证」「等人」「查文档」的回边在 rounds/decisions 里没有痕迹
+    # 看板要在流程图上高亮当前节点，猜出来的路径等于让页面编故事。
+    # 所以路径【记下来】，不反推。
+    trace: Annotated[list, operator.add]
 
     # --- 终态 ---
     outcome: str                 # PASS / ASK_HUMAN / LIMIT
@@ -724,19 +736,60 @@ def after_lookup(s: S) -> str:
 MAX_DOC_LOOKUPS = 2
 
 
+# 进 trace 的字段。只挑【展示要用且短】的 ——
+# status / serial_result / doc_answer 这类大块【不进】：
+# trace 是路径记录，不是状态快照，大块在 rounds 里已经有了。
+#
+# action / action_why 和 decisions[] 里的内容重复，这是【故意的】：
+# 看板的卡片栈要能只读 trace 就自洽。前面做 decisions→rounds 的关联时
+# 靠 reason_seen 做 join 只能命中 103/114，剩下 11 条挂不上 ——
+# 重复几百字换掉一个会漏的 join，划算。
+_TRACE_FIELDS = ("verdict", "reason", "action", "action_why", "action_note",
+                 "outcome", "fix_round", "flash_fail", "infra_error", "board_offline")
+
+
+def _traced(name: str, fn):
+    """包一层，把「进了哪个节点、花了多久、写出了什么」追加进 trace。
+
+    【为什么包在注册处，不改 11 个节点体】
+    节点体里加一行等于 11 处重复，而且以后新增节点很容易忘。
+    包在 build() 里只有一个地方，新节点注册时自然就带上了。
+
+    【这一层顺带解决了一个歧义】
+    build() 里 "读串口" 和 "再采数据" 注册的是【同一个函数】n_read_serial。
+    节点体自己不知道它这次是以哪个身份被调用的，但注册处知道 ——
+    name 是在这里传进来的，所以 trace 里两者可区分。
+
+    返回值用 {**out, "trace": [...]} 合并：out 是节点原本的返回，
+    一个键都不动；trace 是 Annotated[list, operator.add]，reducer 负责追加。
+    """
+    @functools.wraps(fn)
+    async def wrapper(s: S) -> dict:
+        t0 = time.time()
+        out = await fn(s) or {}
+        entry = {"node": name, "t0": round(t0, 3), "dt": round(time.time() - t0, 3)}
+        for k in _TRACE_FIELDS:
+            if k in out:
+                entry[k] = out[k]
+        return {**out, "trace": [entry]}
+
+    return wrapper
+
+
 def build():
     g = StateGraph(S)
-    g.add_node("状态", n_status)
-    g.add_node("编译", n_compile)
-    g.add_node("烧录", n_flash)
-    g.add_node("读串口", n_read_serial)
-    g.add_node("诊断", n_diagnose)          # ★ agent 自主性所在
-    g.add_node("查文档", n_lookup_docs)
-    g.add_node("再采数据", n_read_serial)    # 复用读串口节点
-    g.add_node("修复", n_fix)
-    g.add_node("取证", n_probe)
-    g.add_node("等人", n_wait_human)
-    g.add_node("结束", n_done)
+    # 每个节点都过 _traced：路径记录在注册处统一加，节点体一行不动。
+    g.add_node("状态", _traced("状态", n_status))
+    g.add_node("编译", _traced("编译", n_compile))
+    g.add_node("烧录", _traced("烧录", n_flash))
+    g.add_node("读串口", _traced("读串口", n_read_serial))
+    g.add_node("诊断", _traced("诊断", n_diagnose))          # ★ agent 自主性所在
+    g.add_node("查文档", _traced("查文档", n_lookup_docs))
+    g.add_node("再采数据", _traced("再采数据", n_read_serial))  # 复用读串口节点，trace 里靠 name 区分
+    g.add_node("修复", _traced("修复", n_fix))
+    g.add_node("取证", _traced("取证", n_probe))
+    g.add_node("等人", _traced("等人", n_wait_human))
+    g.add_node("结束", _traced("结束", n_done))
 
     g.add_edge(START, "状态")
     g.add_edge("状态", "编译")

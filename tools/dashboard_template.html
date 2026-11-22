@@ -179,6 +179,45 @@ pre.ser {
 }
 .seg { display: flex; gap: 2px; height: 10px; border-radius: 5px; overflow: hidden; }
 .seg > i { display: block; height: 100%; }
+
+/* ── 运行流程：框图 + 卡片栈 ── */
+.flowwrap { display: grid; grid-template-columns: minmax(0, 660px) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 1040px) { .flowwrap { grid-template-columns: minmax(0, 1fr); } }
+.ctl { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+.ctl button {
+  font: inherit; font-size: 13px; cursor: pointer; padding: 5px 11px;
+  border: 1px solid var(--axis); border-radius: 5px;
+  background: var(--surface-1); color: var(--ink-1);
+}
+.ctl button:disabled { opacity: .4; cursor: default; }
+.ctl input[type=range] { flex: 1; min-width: 140px; accent-color: var(--s1); }
+.ctl .pos { font-variant-numeric: tabular-nums; font-size: 12px; color: var(--ink-2); min-width: 72px; }
+
+/* 节点框：细描边 + 表面填充，不用大块饱和色 */
+.nd rect { fill: var(--surface-1); stroke: var(--axis); stroke-width: 1; }
+.nd text { fill: var(--ink-2); font-size: 12px; }
+.nd.visited rect { stroke: var(--s1); }
+.nd.visited text { fill: var(--ink-1); }
+.nd.cur rect { fill: var(--s1); stroke: var(--s1); stroke-width: 2; }
+.nd.cur text { fill: #fff; font-weight: 650; }
+.nd .cnt { font-size: 10px; fill: var(--ink-mute); }
+.nd.cur .cnt { fill: #fff; opacity: .85; }
+.ed { stroke: var(--grid); stroke-width: 1; fill: none; }
+.ed.used { stroke: var(--axis); }
+.ed.cur { stroke: var(--s1); stroke-width: 2.5; }
+.edlbl { font-size: 9.5px; fill: var(--ink-mute); }
+
+/* 卡片栈：新的插最上面高亮，旧的往下沉调暗 */
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.sc {
+  border: 1px solid var(--hair); border-radius: 7px; padding: 10px 12px;
+  background: var(--surface-1); transition: opacity .18s;
+}
+.sc.cur { border-color: var(--s1); border-left: 3px solid var(--s1); }
+.sc .h { display: flex; gap: 8px; align-items: center; font-size: 12px; color: var(--ink-mute); flex-wrap: wrap; }
+.sc .h b { font-size: 13px; color: var(--ink-1); }
+.sc .body { font-size: 12.5px; margin-top: 5px; }
+.sc .why { color: var(--ink-2); white-space: pre-wrap; margin-top: 4px; }
 </style>
 </head>
 <body>
@@ -190,6 +229,7 @@ pre.ser {
   <div class="tabs" role="tablist">
     <button role="tab" id="t-trace" aria-selected="true">动作追踪</button>
     <button role="tab" id="t-cost" aria-selected="false">成本收益</button>
+    <button role="tab" id="t-flow" aria-selected="false">运行流程</button>
     <button class="tog" id="theme" style="margin-left:auto">切换深浅</button>
   </div>
 
@@ -214,6 +254,7 @@ pre.ser {
   </section>
 
   <section class="panel" id="p-cost" hidden></section>
+  <section class="panel" id="p-flow" hidden></section>
 </div>
 
 <script id="payload" type="application/json">__DATA__</script>
@@ -584,23 +625,198 @@ function renderCost() {
   $('#p-cost').innerHTML = h;
 }
 
+/* ══════════ 运行流程：框图 + 卡片栈 ══════════ */
+
+/* 节点坐标【手工布局】，但节点和边都是从 graph.py 机械解析来的。
+   所以拓扑不会过期，只有【位置】可能缺 —— 解析出来却没在这张表里的节点
+   会被单独列出来报警，而不是悄悄不画。 */
+const POS = {
+  '状态': [300, 16], '编译': [300, 86], '烧录': [300, 156],
+  '读串口': [300, 226], '结束': [300, 312],
+  '诊断': [155, 156], '等人': [462, 156],
+  '修复': [10, 16], '查文档': [10, 86], '取证': [10, 226], '再采数据': [10, 296],
+};
+const NW = 88, NH = 30, SVGW = 580, SVGH = 364;
+const TOPO = D.topology || { nodes: [], edges: [], error: null };
+const PLACED = TOPO.nodes.filter(n => POS[n]);
+const UNPLACED = TOPO.nodes.filter(n => !POS[n]);
+/* START / END 不是 add_node 注册的节点，画不出来也不该画 —— 只在边上体现 */
+const DRAWABLE = e => POS[e.from] && POS[e.to];
+
+const ctr = n => [POS[n][0] + NW / 2, POS[n][1] + NH / 2];
+function edgePath(e) {
+  const [x1, y1] = ctr(e.from), [x2, y2] = ctr(e.to);
+  if (e.from === e.to) return '';
+  // 同列的直连走直线；跨列的走一段贝塞尔，免得一堆直线叠成乱麻
+  if (Math.abs(x1 - x2) < 4) return `M${x1},${y1} L${x2},${y2}`;
+  const mx = (x1 + x2) / 2;
+  return `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
+}
+
+let FT = { run: null, tr: [], cur: -1, timer: null };
+
+function tracedRuns() { return RUNS.filter(r => r.has_trace); }
+
+function renderFlow() {
+  const avail = tracedRuns();
+  let h = `<h2 style="margin-top:0">状态机</h2>
+    <p class="note">节点和边都是从 <code>graph.py</code> 的 AST 机械解析的
+      （<b>${TOPO.nodes.length}</b> 节点 / <b>${TOPO.edges.length}</b> 条边），不是手抄 ——
+      以后往 <code>build()</code> 里加节点或改条件边，这张图跟着变。
+      ${TOPO.error ? `<span class="pill warn">解析失败：${esc(TOPO.error)}</span>` : ''}
+      ${UNPLACED.length ? `<span class="pill warn">有 ${UNPLACED.length} 个节点解析到了但没有布局坐标：${UNPLACED.map(esc).join('、')}</span>` : ''}
+    </p>`;
+
+  if (!avail.length) {
+    h += `<div class="cov" style="border-left-color:var(--serious)">
+      <span class="ic" style="color:var(--serious)">▲</span>
+      <span><b>96 次历史运行都没有路径记录</b> —— <code>trace</code> 字段是 2026-11-22 才加的。</span>
+      <span>流程图在下面，但<b>没有可回放的运行</b>。跑一次闭环就会有。</span></div>
+      <p class="note">不从 <code>rounds</code>/<code>decisions</code> 反推路径：
+        「读串口」和「再采数据」在 <code>build()</code> 里是同一个函数 <code>n_read_serial</code>，
+        取证/等人/查文档的回边在结果里也留不下痕迹。猜出来的高亮等于让页面编故事。</p>`;
+  }
+
+  h += `<div class="ctl">
+      <label>运行 <select id="fl-run">${avail.length
+        ? avail.map(r => `<option value="${esc(r.run_id)}">${esc(r.run_id)}（${(r.trace || []).length} 步）</option>`).join('')
+        : `<option value="">（无可回放的运行）</option>`}</select></label>
+      <button id="fl-first" title="回到开头">⏮</button>
+      <button id="fl-prev">◀ 上一步</button>
+      <button id="fl-play">▶ 播放</button>
+      <button id="fl-next">下一步 ▶</button>
+      <button id="fl-last" title="跳到结尾">⏭</button>
+      <input type="range" id="fl-seek" min="0" max="0" value="0">
+      <span class="pos" id="fl-pos">—</span>
+    </div>
+    <div class="flowwrap">
+      <div class="card"><svg id="fl-svg" viewBox="0 0 ${SVGW} ${SVGH}" width="100%" role="img"
+        aria-label="状态机流程图"></svg></div>
+      <div><h3 style="margin-top:0">逐步记录</h3><div class="stack" id="fl-stack"></div></div>
+    </div>`;
+  $('#p-flow').innerHTML = h;
+
+  $('#fl-run').onchange = () => loadTrace($('#fl-run').value);
+  $('#fl-first').onclick = () => { stop(); seek(-1); };
+  $('#fl-prev').onclick = () => { stop(); seek(FT.cur - 1); };
+  $('#fl-next').onclick = () => { stop(); seek(FT.cur + 1); };
+  $('#fl-last').onclick = () => { stop(); seek(FT.tr.length - 1); };
+  $('#fl-play').onclick = togglePlay;
+  $('#fl-seek').oninput = e => { stop(); seek(+e.target.value - 1); };
+  loadTrace(avail.length ? avail[0].run_id : null);
+}
+
+function loadTrace(id) {
+  stop();
+  const r = RUNS.find(x => x.run_id === id);
+  FT.run = r || null;
+  FT.tr = r ? (r.trace || []) : [];
+  $('#fl-seek').max = FT.tr.length;
+  seek(-1);
+}
+
+function stop() { if (FT.timer) { clearInterval(FT.timer); FT.timer = null; } const b = $('#fl-play'); if (b) b.textContent = '▶ 播放'; }
+function togglePlay() {
+  if (FT.timer) return stop();
+  if (FT.cur >= FT.tr.length - 1) seek(-1);
+  $('#fl-play').textContent = '⏸ 暂停';
+  FT.timer = setInterval(() => {
+    if (FT.cur >= FT.tr.length - 1) return stop();
+    seek(FT.cur + 1);
+  }, 700);
+}
+
+function seek(i) {
+  FT.cur = Math.max(-1, Math.min(i, FT.tr.length - 1));
+  $('#fl-seek').value = FT.cur + 1;
+  $('#fl-pos').textContent = FT.tr.length ? `${FT.cur + 1} / ${FT.tr.length}` : '—';
+  for (const [id, on] of [['fl-prev', FT.cur >= 0], ['fl-next', FT.cur < FT.tr.length - 1],
+                          ['fl-first', FT.cur >= 0], ['fl-last', FT.cur < FT.tr.length - 1],
+                          ['fl-play', FT.tr.length > 0]]) {
+    const b = $('#' + id); if (b) b.disabled = !on;
+  }
+  drawGraph(); drawStack();
+}
+
+function drawGraph() {
+  const curNode = FT.cur >= 0 ? FT.tr[FT.cur].node : null;
+  const prevNode = FT.cur >= 1 ? FT.tr[FT.cur - 1].node : null;
+  // 走到当前这一步为止，每个节点进过几次
+  const visits = {};
+  for (let k = 0; k <= FT.cur; k++) visits[FT.tr[k].node] = (visits[FT.tr[k].node] || 0) + 1;
+  // 走过的转移（用于把边从灰提到可见）
+  const used = new Set();
+  for (let k = 1; k <= FT.cur; k++) used.add(FT.tr[k - 1].node + '→' + FT.tr[k].node);
+  const curEdge = prevNode && curNode ? prevNode + '→' + curNode : null;
+
+  let g = `<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5"
+      orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="var(--axis)"/></marker></defs>`;
+  for (const e of TOPO.edges.filter(DRAWABLE)) {
+    const k = e.from + '→' + e.to;
+    const cls = k === curEdge ? 'ed cur' : used.has(k) ? 'ed used' : 'ed';
+    g += `<path class="${cls}" d="${edgePath(e)}" marker-end="url(#ah)"/>`;
+  }
+  for (const n of PLACED) {
+    const [x, y] = POS[n];
+    const cls = n === curNode ? 'nd cur' : visits[n] ? 'nd visited' : 'nd';
+    g += `<g class="${cls}"><rect x="${x}" y="${y}" width="${NW}" height="${NH}" rx="6"/>
+      <text x="${x + NW / 2}" y="${y + 19}" text-anchor="middle">${esc(n)}</text>
+      ${visits[n] ? `<text class="cnt" x="${x + NW - 5}" y="${y + 10}" text-anchor="end">×${visits[n]}</text>` : ''}</g>`;
+  }
+  $('#fl-svg').innerHTML = g;
+}
+
+function drawStack() {
+  if (FT.cur < 0) {
+    $('#fl-stack').innerHTML = FT.tr.length
+      ? `<p class="empty">按「下一步」或「播放」开始。</p>`
+      : `<p class="empty">这次运行没有路径记录（<code>trace</code> 字段是 2026-11-22 才加的）。</p>`;
+    return;
+  }
+  /* 新的插最上面并高亮，旧的往下沉、逐级调暗 */
+  let h = '';
+  for (let k = FT.cur; k >= 0; k--) {
+    const t = FT.tr[k], age = FT.cur - k;
+    const op = age === 0 ? 1 : Math.max(0.3, 0.72 - age * 0.06);
+    h += `<div class="sc ${age === 0 ? 'cur' : ''}" style="opacity:${op}">
+      <div class="h"><span class="pill mute">${k + 1}</span><b>${esc(t.node)}</b>
+        ${t.dt != null ? `<span>${t.dt.toFixed(2)}s</span>` : ''}
+        ${t.verdict ? `<span class="pill">${esc(t.verdict)}</span>` : ''}
+        ${t.outcome ? `<span class="pill ${t.outcome === 'PASS' ? 'pass' : 'ask'}">${esc(t.outcome)}</span>` : ''}
+        ${t.fix_round != null ? `<span class="pill mute">修复轮 ${t.fix_round}</span>` : ''}
+        ${t.infra_error ? `<span class="pill warn">基础设施失败</span>` : ''}</div>`;
+    if (t.reason) h += `<div class="body">${esc(t.reason)}</div>`;
+    if (t.action) h += `<div class="body"><b>选择：${esc(t.action)}</b>
+        <div class="why">${esc(t.action_why || '')}</div>
+        ${t.action_note ? `<div class="why">补充：${esc(t.action_note)}</div>` : ''}</div>`;
+    if (t.infra_error) h += `<div class="body">${esc(t.infra_error)}</div>`;
+    h += `</div>`;
+  }
+  $('#fl-stack').innerHTML = h;
+}
+
 /* ── 一个筛选行作用于两个面板，切 tab 不重置筛选 ── */
 function rerender() { renderRuns(); renderCost(); }
 ['#f-fam', '#f-out', '#f-cost'].forEach(s => $(s).onchange = rerender);
 
 function tab(which) {
-  const t = which === 'trace';
-  $('#t-trace').setAttribute('aria-selected', t); $('#t-cost').setAttribute('aria-selected', !t);
-  $('#p-trace').hidden = !t; $('#p-cost').hidden = t;
+  for (const k of ['trace', 'cost', 'flow']) {
+    const on = k === which;
+    $('#t-' + k).setAttribute('aria-selected', on);
+    $('#p-' + k).hidden = !on;
+  }
+  if (which !== 'flow') stop();   // 切走就别让播放在后台空转
 }
 $('#t-trace').onclick = () => tab('trace');
 $('#t-cost').onclick = () => tab('cost');
+$('#t-flow').onclick = () => tab('flow');
 $('#theme').onclick = () => {
   const cur = document.documentElement.getAttribute('data-theme');
   const dark = cur ? cur === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
   document.documentElement.setAttribute('data-theme', dark ? 'light' : 'dark');
 };
 rerender();
+renderFlow();
 </script>
 </body>
 </html>

@@ -16,6 +16,7 @@ runs/ 里有几 KB 级的大块：串口全文（str(1254) 起）、查文档命
 顶层字段是 argv/spec/wall_s/findings/shape，和闭环的 run 记录没有共同结构。
 不丢弃（它们是真实历史），但 schema 标成 "soak"，绝不混进任何闭环统计。
 """
+import ast
 import json
 import os
 import re
@@ -186,6 +187,70 @@ def slim_cost(c):
     }
 
 
+def parse_topology():
+    """从 graph.py 的 AST 里机械解析状态机拓扑。
+
+    【为什么解析而不是手抄】手抄的框图会过期：以后往 build() 里加一个节点
+    或改一条条件边，图不会跟着变，而页面上一张【看起来对】的错图
+    比没有图更糟 —— 它不会报错。
+    同样的道理 hardware/PINOUT.md 里写过：「从网表机械导出，不是手抄」。
+
+    认三种调用：
+        g.add_node("名字", fn)
+        g.add_edge(A, B)                        （A/B 可能是 START/END 常量）
+        g.add_conditional_edges(SRC, fn, {标签: 目标, ...})
+    """
+    src = os.path.join(ROOT, "graph.py")
+    try:
+        tree = ast.parse(open(src, encoding="utf-8").read())
+    except Exception as e:
+        return {"nodes": [], "edges": [], "error": f"{type(e).__name__}: {e}"}
+
+    def lit(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, str):
+            return n.value
+        if isinstance(n, ast.Name):          # START / END 这类常量名
+            return n.id
+        return None
+
+    nodes, edges = [], []
+    for n in ast.walk(tree):
+        if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)):
+            continue
+        a = n.func.attr
+        if a == "add_node" and n.args:
+            v = lit(n.args[0])
+            if v and v not in nodes:
+                nodes.append(v)
+        elif a == "add_edge" and len(n.args) >= 2:
+            src_, dst = lit(n.args[0]), lit(n.args[1])
+            if src_ and dst:
+                edges.append({"from": src_, "to": dst, "label": None, "cond": False})
+        elif a == "add_conditional_edges" and len(n.args) >= 3:
+            src_ = lit(n.args[0])
+            mapping = n.args[2]
+            if src_ and isinstance(mapping, ast.Dict):
+                for k, v in zip(mapping.keys, mapping.values):
+                    kk, vv = lit(k), lit(v)
+                    if kk and vv:
+                        edges.append({"from": src_, "to": vv, "label": kk, "cond": True})
+    return {"nodes": nodes, "edges": edges, "error": None}
+
+
+def slim_trace(t):
+    """trace 条目本来就小，原样留。
+
+    action_why 可能几百字但【不截】—— 看板的卡片栈就是靠它说明
+    「模型为什么选这一步」，截了卡片就只剩动作名。
+    """
+    if not isinstance(t, dict):
+        return None
+    return {k: v for k, v in t.items() if k in (
+        "node", "t0", "dt", "verdict", "reason", "action", "action_why",
+        "action_note", "outcome", "fix_round", "flash_fail", "infra_error",
+        "board_offline")}
+
+
 def load_all():
     rows, errors = [], []
     for path in sorted(glob.glob(os.path.join(RUNS_DIR, "*.json"))):
@@ -235,7 +300,11 @@ def load_all():
             "rounds": [x for x in (slim_round(r) for r in (d.get("rounds") or [])) if x],
             "decisions": [x for x in (slim_decision(x) for x in (d.get("decisions") or [])) if x],
             "actions_taken": [a for a in (d.get("actions_taken") or []) if isinstance(a, str)],
+            # 2026-11-22 之前的运行没有 trace 字段。has_trace 显式带出来，
+            # 页面据此显示「这次运行没有路径记录」而不是画一条猜出来的路径。
+            "trace": [x for x in (slim_trace(t) for t in (d.get("trace") or [])) if x],
         })
+        row["has_trace"] = bool(row["trace"])
         rows.append(row)
     return rows, errors
 
@@ -245,15 +314,18 @@ def main():
     loop = [r for r in rows if r["schema"] == "loop"]
     costed = [r for r in loop if r["has_cost"]]
 
+    traced = [r for r in loop if r.get("has_trace")]
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "runs": rows,
         "parse_errors": errors,
+        "topology": parse_topology(),
         "coverage": {
             "total_files": len(rows),
             "loop_runs": len(loop),
             "soak_runs": len(rows) - len(loop),
             "with_cost": len(costed),
+            "with_trace": len(traced),
         },
     }
 
@@ -292,6 +364,10 @@ def main():
     print(f"  闭环运行     {len(loop)}")
     print(f"  soak（排除）  {len(rows)-len(loop)}")
     print(f"  有成本数据   {len(costed)}/{len(loop)}  ← 成本统计只在这个子集上算")
+    tp = payload["topology"]
+    print(f"  有路径记录   {len(traced)}/{len(loop)}  ← 流程图回放只能用这个子集")
+    print(f"  拓扑         {len(tp['nodes'])} 节点 / {len(tp['edges'])} 条边"
+          + (f"  解析失败：{tp['error']}" if tp.get("error") else ""))
     if errors:
         print(f"  解析失败     {len(errors)}")
         for e in errors:
