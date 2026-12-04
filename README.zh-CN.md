@@ -6,6 +6,11 @@
 
 每一个动作都作用在真实板子上，且不可撤销。
 
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-1C3C3C)
+![Claude Agent SDK](https://img.shields.io/badge/code%20edits-Claude%20Agent%20SDK-D97757)
+![ESP32-S3](https://img.shields.io/badge/hardware-ESP32--S3%20in%20the%20loop-E7352C)
+
 [English](README.md) · 简体中文
 
 </div>
@@ -20,7 +25,12 @@
 [embedded-mcp](https://github.com/SunstanYu/embedded-mcp)，
 **Claude Agent SDK** 只在一个节点上被调用：改代码那个。
 
+> **这个项目需要硬件。** 闭环合在一块物理 ESP32-S3 上，走 USB。
+> 但围着它的那些都不需要板子：判定层、检索、`--dry` 下的注入语料、看板，以及全部测试。
+
 ![回放一次运行：左边状态机，右边逐步记录](docs/dashboard-flow.png)
+
+**目录** · [特性](#特性) · [一次完整运行](#一次完整运行) · [工作原理](#工作原理) · [快速开始](#快速开始) · [能力](#能力) · [评测](#评测) · [测试](#测试) · [文件结构](#文件结构) · [项目定位](#项目定位)
 
 ## 特性
 
@@ -31,6 +41,57 @@
 - **在 1531 页技术手册上做检索**，Hit@1 是测出来的，不是感觉出来的。
 - **一套 bug 注入评测**：没有数字，这就只是个复杂点的调试脚本。
 - **一个单文件看板**，可以逐步回放任意一次运行，链接能指到某一步。
+
+## 一次完整运行
+
+一个注入的野指针写入，没人盯着，自己找到并修好。取自
+`runs/eval-r01-null-deref.json`——119 秒，一轮修复，一处改动。
+
+**1 · 编译、烧录、读串口。** 固件起来了，也在按时上报。每个数都是 0。
+
+```
+BOOT_OK
+STATS n=1 avg=0.00 min=0.00 max=0.00
+STATS n=2 avg=0.00 min=0.00 max=0.00
+...
+STATS n=8 avg=0.00 min=0.00 max=0.00
+```
+
+**2 · 判定层只说它知道的，到此为止。** 它是纯代码，读数恒为 0 这件事本身
+不告诉它是谁的错：
+
+> 读数持续恒为 0（11 个样本） —— 归因不明：可能是代码把数据写坏了，
+> 也可能是传感器/接线故障，交由诊断环节判断
+
+注意它没做什么：判定是 `AUTO_FIX` 加一个**定位到的症状**，不是一个结论。
+在这里猜「代码 bug」，就是一套系统开始围着一根虚焊的线改代码的起点。
+
+**3 · 诊断节点读源码，在七个动作里选一个。** 它选了「改代码」，并且必须给出理由：
+
+> 源码已读：stats() 第51行 `float *bad = nullptr; *bad = 1.0f;` 是野指针写入，
+> 纯粹的注入 bug，与统计逻辑无关，极可能破坏了栈/相邻内存导致 avg/min/max 恒为0；
+> readSample()/push()/主循环逻辑本身正常，不是硬件问题
+
+**4 · 修复节点只能改代码，别的做不了。** 它手里只有 `Read / Edit / Glob / Grep`——
+没有 shell，不能烧录，碰不到板子：
+
+```diff
+-  float *bad = nullptr; *bad = 1.0f;
+   *avg = sum / filled;
+```
+
+**5 · 重新编译、烧录、读串口，再判一次。**
+
+```
+BOOT_OK
+STATS n=1 avg=26.40 min=26.40 max=26.40
+...
+STATS n=8 avg=26.40 min=26.40 max=26.40
+```
+
+`PASS`——`test_spec.md` 四个条件全部满足。
+
+看板的流程页读的就是同一份记录，所以任何一次运行事后都能逐步回放。
 
 ## 工作原理
 
@@ -432,6 +493,48 @@ case 分编译 / 运行时 / 行为三类，多数根因都有**好几种表层�
 | prompt 管道 | 每个入参给一个独特哨兵串，看它到不到得了模型眼前 |
 | soak 的判据与报告 | 加载时校验、四种返回形状、局限那一节不能省 |
 
+
+<details>
+<summary>全部 31 个测试文件</summary>
+
+- `tests/test_backtrace.py`
+- `tests/test_bootinfo.py`
+- `tests/test_coredump.py`
+- `tests/test_corpus_contract.py`
+- `tests/test_cost.py`
+- `tests/test_deglue.py`
+- `tests/test_eval_report.py`
+- `tests/test_graph.py`
+- `tests/test_graph_e2e.py`
+- `tests/test_graph_paths.py`
+- `tests/test_judge.py`
+- `tests/test_lookup_route.py`
+- `tests/test_mcp_contract.py`
+- `tests/test_memory.py`
+- `tests/test_model_routing.py`
+- `tests/test_multi_query_contract.py`
+- `tests/test_nodes.py`
+- `tests/test_prompt_plumbing.py`
+- `tests/test_rag.py`
+- `tests/test_route_contract.py`
+- `tests/test_snippet_contract.py`
+- `tests/test_soak_judge.py`
+- `tests/test_soak_loop.py`
+- `tests/test_soak_report.py`
+- `tests/test_soak_shape.py`
+- `tests/test_soak_spec.py`
+- `tests/test_starved_criteria.py`
+- `tests/test_state_contract.py`
+- `tests/test_target.py`
+- `tests/test_target_criteria.py`
+- `tests/test_target_switch.py`
+
+`tests/test_graph.py` 里有一道文档契约：`diagnose.ACTIONS` 里每个动作都必须在
+README 的某张表里出现，上面每个文件都必须在 README 里被提到。
+「档案换了文档没跟着换」是这个项目最常犯的一类错，所以把它钉成断言，而不是靠记性。
+
+</details>
+
 ## 文件结构
 
 ```
@@ -494,6 +597,29 @@ STATS n=<N> avg=<F> min=<F> max=<F>       每秒一次的窗口统计
 注意 embedded-mcp 是以子进程方式继承本 venv 的，它靠 `pyserial` 枚举串口。
 `.venv` 里漏装 `pyserial` 会表现为「检测不到开发板」——报错指向硬件，
 完全不指向依赖。
+
+## 项目定位
+
+个人研究项目，不是产品。具体说：
+
+- 它是对着**一块板子**（Adafruit ESP32-S3 Feather）和**一份固件**（`sketch/`）长出来的。
+  闭环本身与板子无关，但换硬件意味着重写 `test_spec.md` 和整套语料。
+- 评测数字来自那块板子上的真实运行。13 个有效注入案例足以说明闭环是通的，
+  不足以声称一个普遍的成功率——上面的表应该这么读。
+- **没有 CI。** `tests/run_all.py` 在本地几秒跑完，不要板子、不联网、不调模型；
+  硬件全扫一轮要几十分钟，且必须插着板子。
+- **内部字符串是中文**——判定理由、决策理由、运行记录，以及发给模型的 prompt。
+  代码、固件和串口契约是英文。诊断的七个动作在 `runs/*.json` 里就是这些名字：
+
+| 记录里 | 英文 README 里 |
+| --- | --- |
+| 改代码 | Edit code |
+| 再采数据 | Re-capture |
+| 查文档 | Look up docs |
+| 重烧一次 | Reflash |
+| 查板子 | Probe board |
+| 问人 | Ask human |
+| 升级给人 | Escalate |
 
 ## 相关
 

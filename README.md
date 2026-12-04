@@ -6,6 +6,11 @@
 
 Every action lands on a real board, and none of them can be undone.
 
+![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB?logo=python&logoColor=white)
+![LangGraph](https://img.shields.io/badge/orchestration-LangGraph-1C3C3C)
+![Claude Agent SDK](https://img.shields.io/badge/code%20edits-Claude%20Agent%20SDK-D97757)
+![ESP32-S3](https://img.shields.io/badge/hardware-ESP32--S3%20in%20the%20loop-E7352C)
+
 English · [简体中文](README.zh-CN.md)
 
 </div>
@@ -21,7 +26,13 @@ The control flow is a **LangGraph state machine**. Hardware access goes through
 [embedded-mcp](https://github.com/SunstanYu/embedded-mcp). The **Claude Agent SDK** is
 invoked at exactly one node: the one that edits code.
 
+> **This needs hardware.** The loop closes on a physical ESP32-S3 over USB. Everything
+> around it runs without a board: the judging layer, retrieval, the bug corpus under `--dry`,
+> the dashboard, and the entire test suite.
+
 ![Replaying a run: state graph on the left, step cards on the right](docs/dashboard-flow.png)
+
+**Contents** · [Highlights](#highlights) · [A run, end to end](#a-run-end-to-end) · [How it works](#how-it-works) · [Getting started](#getting-started) · [Capabilities](#capabilities) · [Evaluation](#evaluation) · [Testing](#testing) · [Project layout](#project-layout) · [Status and scope](#status-and-scope)
 
 ## Highlights
 
@@ -32,6 +43,64 @@ invoked at exactly one node: the one that edits code.
 - **Retrieval over the 1531-page technical reference manual**, with a measured Hit@1 rather than a vibe.
 - **A bug-injection evaluation harness**, because without numbers this is just an elaborate debug script.
 - **A single-file dashboard** that replays any run step by step, with shareable deep links.
+
+## A run, end to end
+
+An injected null-pointer write, found and fixed with nobody watching. Taken from
+`runs/eval-r01-null-deref.json` — 119 seconds, one fix round, one edit.
+
+**1 · It compiles, flashes, and reads the port.** The firmware boots and reports on
+schedule. Every number is zero.
+
+```
+BOOT_OK
+STATS n=1 avg=0.00 min=0.00 max=0.00
+STATS n=2 avg=0.00 min=0.00 max=0.00
+...
+STATS n=8 avg=0.00 min=0.00 max=0.00
+```
+
+**2 · The judging layer says what it knows, and stops there.** It is pure code, and zeroed
+readings do not tell it whose fault they are:
+
+> Readings stuck at 0 across 11 samples — **cause unattributed**: the code may be corrupting
+> the data, or the sensor/wiring may be at fault. Handed to the diagnose node.
+
+Note what it declined to do. The verdict is `AUTO_FIX` with a *located symptom*, not a
+diagnosis. Guessing "code bug" here is how a harness starts editing around a loose wire.
+
+**3 · The diagnose node reads the source and picks one of seven actions.** It chose *edit
+code*, and had to justify it:
+
+> Source read: `stats()` line 51 is `float *bad = nullptr; *bad = 1.0f;` — a stray pointer
+> write, unrelated to the statistics logic, very likely corrupting the stack or adjacent
+> memory and pinning avg/min/max at 0. `readSample()`, `push()` and the main loop are
+> themselves correct. This is not a hardware problem.
+
+**4 · The fix node edits, and can do nothing else.** It holds `Read / Edit / Glob / Grep` —
+no shell, no flashing, no board:
+
+```diff
+-  float *bad = nullptr; *bad = 1.0f;
+   *avg = sum / filled;
+```
+
+**5 · Recompile, reflash, re-read, judge again.**
+
+```
+BOOT_OK
+STATS n=1 avg=26.40 min=26.40 max=26.40
+...
+STATS n=8 avg=26.40 min=26.40 max=26.40
+```
+
+`PASS` — all four conditions in `test_spec.md` met.
+
+The same record drives the dashboard's flow tab, so any run can be replayed step by step
+after the fact.
+
+<sub>Verdict reasons and decision rationales are stored in Chinese; the two quoted passages
+are translated. See <a href="#status-and-scope">Status and scope</a>.</sub>
 
 ## How it works
 
@@ -459,6 +528,49 @@ of minutes and cannot run on every edit, so the core assets are covered without 
 | Prompt plumbing | a sentinel per parameter, checked for arrival in front of the model |
 | Soak criteria and reports | load-time validation, four return shapes, mandatory limitations section |
 
+
+<details>
+<summary>All 31 test files</summary>
+
+- `tests/test_backtrace.py`
+- `tests/test_bootinfo.py`
+- `tests/test_coredump.py`
+- `tests/test_corpus_contract.py`
+- `tests/test_cost.py`
+- `tests/test_deglue.py`
+- `tests/test_eval_report.py`
+- `tests/test_graph.py`
+- `tests/test_graph_e2e.py`
+- `tests/test_graph_paths.py`
+- `tests/test_judge.py`
+- `tests/test_lookup_route.py`
+- `tests/test_mcp_contract.py`
+- `tests/test_memory.py`
+- `tests/test_model_routing.py`
+- `tests/test_multi_query_contract.py`
+- `tests/test_nodes.py`
+- `tests/test_prompt_plumbing.py`
+- `tests/test_rag.py`
+- `tests/test_route_contract.py`
+- `tests/test_snippet_contract.py`
+- `tests/test_soak_judge.py`
+- `tests/test_soak_loop.py`
+- `tests/test_soak_report.py`
+- `tests/test_soak_shape.py`
+- `tests/test_soak_spec.py`
+- `tests/test_starved_criteria.py`
+- `tests/test_state_contract.py`
+- `tests/test_target.py`
+- `tests/test_target_criteria.py`
+- `tests/test_target_switch.py`
+
+A doc-contract test lives in `tests/test_graph.py`: every action in `diagnose.ACTIONS` must
+appear in a table in this README, and every file above must be named in it. Documentation
+drifting away from the code has been this project's most frequent defect, so it is pinned
+rather than trusted.
+
+</details>
+
 ## Project layout
 
 ```
@@ -524,6 +636,32 @@ and the evaluation numbers would stop meaning anything.
 Note that embedded-mcp is launched as a subprocess inheriting this virtualenv and uses
 `pyserial` to enumerate ports. If `pyserial` is missing from `.venv`, the failure presents as
 "no board detected" and points nowhere near the actual cause.
+
+## Status and scope
+
+A personal research project, not a product. What that means concretely:
+
+- It is built against **one board** (Adafruit ESP32-S3 Feather) and **one firmware**
+  (`sketch/`). The loop itself is board-agnostic; porting it means rewriting `test_spec.md`
+  and the corpus.
+- The evaluation numbers come from real runs on that board. 13 valid injected cases is
+  enough to show the loop closes. It is not enough to claim a success rate in general, and
+  the tables above should be read that way.
+- **No CI.** `tests/run_all.py` runs locally in seconds and needs no board, network or model.
+  The hardware sweep takes tens of minutes and needs the board attached.
+- **Internal strings are Chinese** — verdict reasons, decision rationales, run records and
+  the prompts sent to the model. Code, firmware, and the serial contract are English. The
+  seven diagnose actions appear in `runs/*.json` under these names:
+
+| In the records | In this README |
+| --- | --- |
+| 改代码 | Edit code |
+| 再采数据 | Re-capture |
+| 查文档 | Look up docs |
+| 重烧一次 | Reflash |
+| 查板子 | Probe board |
+| 问人 | Ask human |
+| 升级给人 | Escalate |
 
 ## Related
 
