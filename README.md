@@ -162,7 +162,7 @@ The node **decides but does not execute**; execution belongs to the correspondin
 
 ### Determinism budgets
 
-Three limits, all enforced in code, none reachable by the model:
+Four limits, all enforced in code, none reachable by the model:
 
 | Budget | Limit | Counts |
 | --- | --- | --- |
