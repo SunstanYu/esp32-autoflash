@@ -35,10 +35,14 @@ periodic:
     why: "supervisor 是唯一会喊 stalled 的那个。它自己停了，四任务就没人看着了"
 
   - name: 传感器采样
-    match: regex
-    pattern: 'Soil moisture raw value:\s*-?\d+'
-    sample: "Soil moisture raw value: 75"
-    period: 30s
+    # 2026-12-12：固件 573be8d 把 "Soil moisture raw value: N" 换成了
+    # readSoilMoisture() 的 [SOIL] 行（正常/欠压/悬空/超量程四种）。
+    # 这里认 "[SOIL] " 前缀而不是具体读数格式：这条心跳问的是
+    # 【采样任务还活着吗】，四种都算活着；读数对不对是 judge 的事。
+    # 用 contains 不用 regex —— [SOIL] 当正则是字符类，什么都匹配不到。
+    pattern: "[SOIL] "
+    sample: "[SOIL] 912mV -> VWC 8.1%（下拉 438 / 上拉 488，极差 50）"
+    period: 30s          # tasks.cpp SENSOR_PERIOD_MS = 30 * 1000，未变
     max_gap: 150s
     why: "sensor 最可能被新加的存储递归锁挡住；它安静下来在别的地方看不见"
 

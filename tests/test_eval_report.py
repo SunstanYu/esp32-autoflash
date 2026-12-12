@@ -110,4 +110,54 @@ TXT5 = out_of([rec()])
 check("老记录没有 actions_taken 也不崩", "行为正确率" in TXT5, True)
 check("没有决策记录时不打空的动作分布表", "动作分布" in TXT5, False)
 
+# ══════════════════════════════════════════════════════════════════
+# main() 对着【真实的 eval/results/】跑一遍
+#
+# 【为什么必须有这一条】上面全部断言喂的都是构造数据，测的是 metrics() 和
+# render()。而 2026-12-12 那个 AttributeError 出在 main() 里对 RESULTS 做
+# glob 的那一行：24 条断言全绿，工具却无参 / --compare / --md / --file /
+# --history 五种调用全崩。
+#
+#     files = [f for f in files if len(load(f).get("results", [])) >= 5]
+#
+# eval/results/ 是混装目录，消融实验往里写【裸 JSON 数组】，对数组调
+# .get() 当场炸。断言验的不是真正要保证的那件事 —— 和 eca7be9 抓到的
+# 是同一类缺陷。
+#
+# 所以这条测的是【入口真的能跑】，喂的是真实目录，不是夹具。
+# ══════════════════════════════════════════════════════════════════
+import report as _rpt                              # noqa: E402
+
+def _run_main(argv):
+    """按给定命令行跑一次 main()，返回 (退出码, 输出)。异常不吞。"""
+    old = sys.argv
+    sys.argv = ["report.py"] + argv
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            rc = _rpt.main()
+    finally:
+        sys.argv = old
+    return rc, buf.getvalue()
+
+for _argv, _name in (([], "无参"), (["--compare"], "--compare"), (["--history"], "--history")):
+    _rc, _out = _run_main(_argv)
+    check(f"main() {_name} 不崩且产出表格", _rc == 0 and len(_out) > 50, True)
+
+# 【自验】把守卫换回原来的行为（只要是文件就当成一轮），这条必须变红。
+# 不验这一步的话，上面三条可能只是碰巧过 —— 守卫删掉也绿就等于没测。
+_saved = _rpt._is_round
+_rpt._is_round = lambda d: True
+try:
+    _run_main([])
+    _guard_matters = False          # 没崩 = 守卫不起作用 = 上面三条是摆设
+except Exception:
+    # 【故意不指定异常类型】守卫要挡的是「混装目录里的异类文件」，
+    # 具体炸成什么取决于碰到哪一类：裸数组是 AttributeError、
+    # hw-* 那批缺 session 是 KeyError。钉死某一种，换个异类文件就漏。
+    _guard_matters = True
+finally:
+    _rpt._is_round = _saved
+check("去掉 _is_round 守卫后 main() 必须崩（证明守卫是承重的）", _guard_matters, True)
+
 fakes.done()

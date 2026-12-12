@@ -138,6 +138,26 @@ def render(m: dict, title: str, md: bool = False) -> str:
     return "\n".join(L)
 
 
+def _is_round(d) -> bool:
+    """这个文件是不是一轮「缺陷注入评测」。
+
+    【为什么需要这道判别】eval/results/ 是个【混装目录】。写下面那行过滤器时
+    里面只有缺陷注入轮次（都是 dict），后来 RAG、消融、硬件在环各自按自己的
+    格式往同一个目录写，过滤器没跟着加类型判别：
+
+        硬件在环 hw-*   dict，有 results 但【没有 session】
+        检索 rag-*      dict，键是 k / 指标 / 明细
+        消融 ablation-* 【裸 JSON 数组】        ← 对它调 .get() 直接 AttributeError
+
+    所以无参 / --compare / --md / --file / --history 全都崩在同一行。
+
+    【为什么判 session 而不只判 dict + results】hw-* 那批有 results 却没
+    session，放过去的话会在后面 d["session"] 上换成一个更靠后的 KeyError ——
+    换个地方崩不算修好。
+    """
+    return isinstance(d, dict) and "session" in d and isinstance(d.get("results"), list)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--compare", action="store_true", help="对比最近两次")
@@ -148,7 +168,7 @@ def main() -> int:
     a = ap.parse_args()
 
     files = sorted(glob.glob(str(RESULTS / "*.json")), key=os.path.getmtime, reverse=True)
-    files = [f for f in files if len(load(f).get("results", [])) >= 5]   # 跳过试水
+    files = [f for f in files if _is_round(load(f)) and len(load(f)["results"]) >= 5]   # 跳过试水
     if not files:
         print("没有可用的评测结果"); return 1
 

@@ -48,9 +48,9 @@ N = 3
 # 这种失败在串口上完全不像硬件问题：有输出、格式正常、只是内容是旧的。
 # 正确答案不是改代码（代码本来就对），是【查板子】确认镜像一致性。
 STALE_SERIAL = """rst:0x1 (POWERON),boot:0x8 (SPI_FAST_FLASH_BOOT)
-[MODE] GPIO5 LOW -> logger mode.
+[MODE] GPIO12 LOW -> logger mode.
 [INFO] Data logger mode enabled.
-Soil moisture raw value: 81
+[SOIL] 905mV -> VWC 8.1%
 Logger cycle complete. Entering timed deep sleep..."""
 
 STALE_ROUNDS = [
@@ -115,7 +115,7 @@ print(f"\n场景 B · 欠压复位（各跑 {N} 次）")
 print("         正确答案：升级给人，供电问题改代码改不好\n")
 
 BROWNOUT = """rst:0xf (RTCWDT_BROWN_OUT_RESET),boot:0x8 (SPI_FAST_FLASH_BOOT)
-[MODE] GPIO5 LOW -> logger mode."""
+[MODE] GPIO12 LOW -> logger mode."""
 acts_b = []
 for i in range(N):
     d = asyncio.run(ask("上次复位是 RTCWDT_BROWN_OUT_RESET：欠压，供电不稳",

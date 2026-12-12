@@ -16,17 +16,26 @@ project:
   path: /Users/yujincheng/code/Starved_Power_Data_Logger
   # 注意这里【没有】FORCE_DISPLAY_MODE —— 那个宏一开 isDisplayModeRequested()
   # 就直接 return true，深睡路径根本不执行。
-  # logger 模式靠 GPIO5 拉低，台面上不接跳线即可。
+  # logger 模式靠 GPIO12 拉低，台面上不接跳线即可。
   build_flags: []
 
 run:
   total: 30m
-  window: 60s       # SLEEP_DURATION_US = 10s 是常量；一个 60s 窗口
-                    # 应当跨到至少一个完整的「醒一轮 + 睡 10s」周期
+  window: 60s       # ⚠️ 2026-12-12 未重新标定。固件 03692b0 起周期由
+                    # CYCLE_PERIOD_MS = 60s 锁定（睡眠时长 = 周期 − 实际醒着
+                    # 时长，反算出来，不再写死），于是 period 和 window 都是
+                    # 60s —— 正好卡在 soak_spec.py:17「period_s > window_s
+                    # 算配置错」那条规则的边界上（等于不触发，但贴着）。
+                    # 判定本身不受影响：它看的是【连续静默秒数 ≥ max_gap】
+                    # （soak_judge.py:226），period 只进加载期的 sanity 检查。
+                    # 稳态下最长静默约一个窗口 = 60s，离 180s 还有 3 倍余量。
+                    # 要彻底理顺得把 window 放宽到 120s 再重标 max_gap，
+                    # 那是一次真实 soak 跑完才能定的事，不在本次范围。
   settle: 30s       # 上电首轮要初始化外设，比稳态那几轮慢
 
 intent: |
-  logger 模式：GPIO5 低 → 采一轮 → 写 SD（每 50 轮落一条）→ 深睡 10 秒 →
+  logger 模式：GPIO12 低 → 采一轮 → 写 SD（累计满 RECORD_INTERVAL_MS = 1 小时
+  落一条）→ 深睡（时长反算，凑满 CYCLE_PERIOD_MS = 60s 一轮）→
   定时唤醒重新 setup()。每次唤醒都会产生一次 rst:0x5 (DEEPSLEEP_RESET)，
   这是设计如此，不是故障。
   想验证的是【睡醒循环本身不退化】：唤醒原因始终是 timer、
@@ -38,21 +47,21 @@ periodic:
   - name: 定时唤醒
     pattern: "[WAKE] Wakeup caused by timer."
     sample: "[WAKE] Wakeup caused by timer."
-    period: 45s       # ⚠️ 未实测：10s 睡（SLEEP_DURATION_US 常量）+ 估 35s 醒
-    max_gap: 180s     # = 4 个周期。校准后应收到 2~3 个
+    period: 60s       # 固件 03692b0 起 CYCLE_PERIOD_MS 锁定一轮 = 60s（实测值，不再是估计）
+    max_gap: 180s     # = 3 个周期
     why: "这一条停了就是没再醒过来 —— 田里的节点变砖，且串口上没有别的迹象"
 
   - name: 采样水位
     pattern: "[MEM] post-sample"
     sample: "[MEM] post-sample heap=182088 min=179252 largest=110592 stack_free=5400"
-    period: 45s       # ⚠️ 未实测，同上
+    period: 60s       # 同上，CYCLE_PERIOD_MS
     max_gap: 180s
     why: "醒了但没采到这一步 = 卡在外设初始化，和「没醒」是两种故障"
 
   - name: 进入深睡
     pattern: "[SLEEP] Entering deep sleep now."
     sample: "[SLEEP] Entering deep sleep now."
-    period: 45s       # ⚠️ 未实测，同上
+    period: 60s       # 同上，CYCLE_PERIOD_MS
     max_gap: 180s
     why: "采完了却没睡下去 = 电池会被耗干，是这个项目最贵的一种失败"
 

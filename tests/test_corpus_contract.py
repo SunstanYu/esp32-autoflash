@@ -107,7 +107,7 @@ check("p01.old 恰含两处 ADC_11db", p01.old.count("ADC_11db"), 2)
 check("p01.new 恰含两处 ADC_0db", p01.new.count("ADC_0db"), 2)
 check("p01 只改衰减常数（去掉常数后 old == new）",
       p01.old.replace("ADC_11db", "@"), p01.new.replace("ADC_0db", "@"))
-for kw in ("39.3.5", "Table 5-6", "GPIO5", "raw_max"):
+for kw in ("39.3.5", "Table 5-6", "GPIO12", "raw_max"):
     check(f"p01.note 写明 {kw}", kw in p01.note, True)
 for cid in CMP_SUBSET:
     c = next((x for x in corpus._RAW if x.id == cid), None)

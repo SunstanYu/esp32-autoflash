@@ -505,7 +505,7 @@ import soak_spec                                   # noqa: E402
 
 # 词汇表 = 所有任务单声明过的串。
 # ★ 只取【带非字母字符的】标记（"[SUPERV] stack_free"、"heap=(?P<heap>…)"）。
-#   纯英文单词会打中一堆内部名：任务单里的 "Soil moisture raw value" 含 "value"，
+#   纯英文单词会打中一堆内部名：任务单里的 "[SOIL] … -> VWC" 含 "VWC"，
 #   "Stack canary watchpoint triggered" 含 "watch"（判定分级名），
 #   "below sanity floor" 含 "floor"（yaml 键名）—— 全是噪声。
 #   第一版扫描就是这么翻车的：27 条命中，一条真的都没有。
