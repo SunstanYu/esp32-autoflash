@@ -37,7 +37,7 @@ def body(heap=182000):
     return "\n".join(
         [f"[SUPERV] stack_free sensor=2576 storage=4760 net=6920 superv=2160"
          f"  heap={heap} min={heap-3000}"] * 12
-        + ["Soil moisture raw value: 75", "[BAT] RAW=563 Vbat=1.361 V"] * 2)
+        + ["[SOIL] 912mV -> VWC 8.1%", "[BAT] RAW=563 Vbat=1.361 V"] * 2)
 
 
 def make_run(windows, findings=(), outcome="PASS", msg="跑满时长，无异常"):

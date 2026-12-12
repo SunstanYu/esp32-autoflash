@@ -20,7 +20,7 @@ import soak_spec                                  # noqa: E402
 SPEC = soak_spec.load(str(ROOT / "soak_specs" / "starved-tasks.yaml"))
 
 SUP = "[SUPERV] stack_free sensor=2576 storage=4760 net=6920 superv=2160  heap=182088 min=179252"
-SOIL = "Soil moisture raw value: 75"
+SOIL = "[SOIL] 912mV -> VWC 8.1%"
 BAT = "[BAT] RAW=563 Vbat=1.361 V"
 
 

@@ -70,7 +70,7 @@ mid = round((lo + hi) / 2, 3)
 def serial(*bat_lines, mode=True):
     lines = ["[WAKE] Wakeup was not caused by deep sleep: 0"]
     if mode:
-        lines.append("[MODE] GPIO5 LOW -> logger mode.")
+        lines.append("[MODE] GPIO12 LOW -> logger mode.")
     lines += ["[PWR] switch1=HIGH switch2=HIGH switch3=HIGH"]
     lines += list(bat_lines)
     lines.append("[SAMPLE] Count=1, record every 50 samples.")
@@ -115,7 +115,7 @@ j = J("[BAT] RAW=4095 Vbat=9.900 V", f"[BAT] RAW={good_raw} Vbat={mid:.3f} V")
 check("先饱和后正常 → 取最后一行 → PASS", j.verdict.value, "pass")
 j = J(f"[BAT] RAW={good_raw} Vbat={mid:.3f} V", "[BAT] RAW=4095 Vbat=9.900 V")
 check("先正常后饱和 → 取最后一行 → 红", j.verdict.value, "auto_fix")
-j = judge.judge_serial({"行数": 2, "输出": "[MODE] GPIO5 LOW -> logger mode.\n[SAMPLE] x\n",
+j = judge.judge_serial({"行数": 2, "输出": "[MODE] GPIO12 LOW -> logger mode.\n[SAMPLE] x\n",
                         "客观统计": {}}, 0)
 check("10 s 窗口那种「只到 [MODE]、没等到 [BAT]」→ 缺少期望关键字",
       ("缺少期望关键字" in j.reason, "[BAT]" in j.reason), (True, True))
@@ -136,7 +136,7 @@ if main_cpp.is_file():
     # 固件是 Serial.print 拼出来的，按片段核对而不是整串
     check("getBatteryMv 打印 '[BAT] RAW='", "[BAT] RAW=" in body, True)
     check("getBatteryMv 打印 ' Vbat='", "Vbat=" in body, True)
-    check("模式行文案与 G0 断言一致", "[MODE] GPIO5 LOW -> logger mode." in src, True)
+    check("模式行文案与 G0 断言一致", "[MODE] GPIO12 LOW -> logger mode." in src, True)
     check("电池 ADC 衰减当前是 ADC_11db（golden）",
           "analogSetPinAttenuation(batteryAdcPin, ADC_11db);" in src, True)
 else:

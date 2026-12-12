@@ -40,8 +40,8 @@ check("同一行不同读数 → 同一个形状",
       sh.canon("heap=182088") == sh.canon("heap=159600"), True)
 
 print("\n差分")
-BASE = "[SUPERV] stack_free sensor=2576 heap=182088\nSoil moisture raw value: 75"
-LATER = "[SUPERV] stack_free sensor=2500 heap=159600\nSoil moisture raw value: 81"
+BASE = "[SUPERV] stack_free sensor=2576 heap=182088\n[SOIL] 912mV -> VWC 8.1%"
+LATER = "[SUPERV] stack_free sensor=2500 heap=159600\n[SOIL] 905mV -> VWC 8.1%"
 
 # 只是读数变了 → 不该报。这是整个功能成不成立的分界
 _same = sh.summary([W(i, BASE) for i in range(4)] + [W(i, LATER) for i in range(4, 8)], SPEC)
@@ -57,7 +57,7 @@ check("渲染里有 + 号", "+ " in sh.describe(_add), True)
 
 # 后半段少了一条 —— 反方向同样是故障信号，而且更容易被忽略
 _gone = sh.summary([W(i, BASE) for i in range(4)] +
-                   [W(i, "Soil moisture raw value: 81") for i in range(4, 8)], SPEC)
+                   [W(i, "[SOIL] 905mV -> VWC 8.1%") for i in range(4, 8)], SPEC)
 check("消失的行也被挑出来", len(_gone["不见了"]), 1)
 check("消失的正是 supervisor 那条", "SUPERV" in _gone["不见了"][0], True)
 
@@ -73,7 +73,7 @@ check("相位差不报成差异", sh.summary(_phase, SPEC)["status"], "一致")
 # ★ 更狠的一个：低频行只在偶数窗出现。
 # 如果首段只取 1 个窗口（恰好是奇数窗、没有这条），它就会显示成「新出现」；
 # 取一段窗口的并集才吸收得掉这种相位差。
-_LOW = "Soil moisture raw value: 75"
+_LOW = "[SOIL] 912mV -> VWC 8.1%"
 _alt = [W(i, "[SUPERV] stack_free heap=182000" + ("\n" + _LOW if i % 2 else ""))
         for i in range(12)]
 _r = sh.summary(_alt, SPEC)
@@ -115,7 +115,7 @@ check("截断窗口不进基线（残行不该变成「新出现」）", _mix["s
 # 造法：截断窗口的正文里【只剩】SOIL，SUPERV 那行在被丢掉的头部里。
 # 不过滤的话，SUPERV 会显示成「不见了」。
 _partial = [sj.observe(
-    {"输出": "…（已省略前 999 字符）\nfragment\nSoil moisture raw value: 81",
+    {"输出": "…（已省略前 999 字符）\nfragment\n[SOIL] 905mV -> VWC 8.1%",
      "行数": 20, "客观统计": {"复位标记出现次数": 0}},
     idx=i, phase="steady", requested_s=60, wall_s=60) for i in (10, 11)]
 _mix2 = sh.summary([W(i, BASE) for i in range(10)] + _partial, SPEC)

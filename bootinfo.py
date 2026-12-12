@@ -168,7 +168,7 @@ if __name__ == "__main__":
         ("深睡唤醒", "rst:0x5 (DEEPSLEEP_RESET),boot:0x8 (SPI_FAST_FLASH_BOOT)"),
         ("停在下载模式", "rst:0x1 (POWERON),boot:0x0 (DOWNLOAD(USB/UART0))"),
         ("esptool 复位", "rst:0x16 (USB_JTAG_CHIP_RESET),boot:0x8 (SPI_FAST_FLASH_BOOT)"),
-        ("什么都没有", "[MODE] GPIO5 HIGH -> display mode."),
+        ("什么都没有", "[MODE] GPIO12 HIGH -> display mode."),
     ]
     for name, txt in cases:
         info = parse(txt)
