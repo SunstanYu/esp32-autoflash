@@ -124,21 +124,40 @@ check("没有决策记录时不打空的动作分布表", "动作分布" in TXT5
 # .get() 当场炸。断言验的不是真正要保证的那件事 —— 和 eca7be9 抓到的
 # 是同一类缺陷。
 #
-# 所以这条测的是【入口真的能跑】，喂的是真实目录，不是夹具。
+# 所以这条测的是【入口真的能跑】。
+#
+# 【为什么喂夹具而不是真实的 eval/results/】第一版就是指着真实目录跑的，
+# 而那个目录在 .gitignore:11 里 —— git 里 0 个文件，只有本机磁盘上有 80 个。
+# 换台机器克隆下来，main() 会打「没有可用的评测结果」返回 1，四条断言全红。
+# 测试在写它的地方通过、在别处静默失效，和它要防的缺陷是同一个形状。
+#
+# 夹具只有四个文件，但覆盖了会把 main() 打崩的那两种形状（裸数组、
+# 有 results 没 session）—— 走的仍然是 main() 真实的 glob + 过滤 + 分支，
+# 不是绕开它去测 metrics()。
 # ══════════════════════════════════════════════════════════════════
 import report as _rpt                              # noqa: E402
 
+FIXTURES = HERE.parent / "fixtures" / "eval_results"
+
 def _run_main(argv):
-    """按给定命令行跑一次 main()，返回 (退出码, 输出)。异常不吞。"""
-    old = sys.argv
+    """按给定命令行跑一次 main()，返回 (退出码, 输出)。异常不吞。
+
+    把 RESULTS 指到夹具目录：main() 每次调用时才读这个模块属性，
+    所以在这里换掉就够，不用动 report.py。
+    """
+    old_argv, old_results = sys.argv, _rpt.RESULTS
     sys.argv = ["report.py"] + argv
+    _rpt.RESULTS = FIXTURES
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
             rc = _rpt.main()
     finally:
-        sys.argv = old
+        sys.argv, _rpt.RESULTS = old_argv, old_results
     return rc, buf.getvalue()
+
+
+check("夹具目录在 git 里（不是本机产物）", FIXTURES.is_dir() and len(list(FIXTURES.glob("*.json"))) >= 4, True)
 
 for _argv, _name in (([], "无参"), (["--compare"], "--compare"), (["--history"], "--history")):
     _rc, _out = _run_main(_argv)

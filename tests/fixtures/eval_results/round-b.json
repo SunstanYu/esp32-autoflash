@@ -1,0 +1,71 @@
+{
+ "session": "20260102-000000",
+ "dry": false,
+ "results": [
+  {
+   "case": "f01-null",
+   "category": "runtime",
+   "desc": "夹具 f01-null",
+   "expect": "PASS",
+   "outcome": "PASS",
+   "行为正确": true,
+   "fix_rounds": 1,
+   "elapsed_sec": 90.0,
+   "actions_taken": [
+    "改代码"
+   ]
+  },
+  {
+   "case": "f02-oob",
+   "category": "runtime",
+   "desc": "夹具 f02-oob",
+   "expect": "PASS",
+   "outcome": "PASS",
+   "行为正确": true,
+   "fix_rounds": 1,
+   "elapsed_sec": 90.0,
+   "actions_taken": [
+    "改代码"
+   ]
+  },
+  {
+   "case": "f03-compile",
+   "category": "compile",
+   "desc": "夹具 f03-compile",
+   "expect": "PASS",
+   "outcome": "PASS",
+   "行为正确": true,
+   "fix_rounds": 0,
+   "elapsed_sec": 90.0,
+   "actions_taken": [
+    "改代码"
+   ]
+  },
+  {
+   "case": "f04-behavior",
+   "category": "behavior",
+   "desc": "夹具 f04-behavior",
+   "expect": "PASS",
+   "outcome": "PASS",
+   "行为正确": true,
+   "fix_rounds": 2,
+   "elapsed_sec": 90.0,
+   "actions_taken": [
+    "改代码"
+   ]
+  },
+  {
+   "case": "f05-escalate",
+   "category": "behavior",
+   "desc": "夹具 f05-escalate",
+   "expect": "ASK_HUMAN",
+   "outcome": "ASK_HUMAN",
+   "行为正确": true,
+   "fix_rounds": 1,
+   "elapsed_sec": 90.0,
+   "actions_taken": [
+    "问人"
+   ]
+  }
+ ]
+}
