@@ -3,6 +3,12 @@ import sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import deglue
 
+# 判据依赖【真实语料统计出的词表】docs_cache/vocab.json（44KB，已入库）。
+# 它不是可以拿玩具数据替代的东西：下面断言的是
+# "SetthisbittoenableManualEncryption" 这类真实 TRM 文本怎么拆，
+# 换个词表结果就变了。deglue._freq() 优先读它，缺了才回退去读
+# chunks.json（44MB，没入库）—— 本地绿 CI 红就是这么来的。
+
 ok = fail = 0
 
 

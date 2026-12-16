@@ -242,7 +242,24 @@ check("starved-tasks 的样本在 selftest 下【不】通过",
       A.get("verdict_on_starved-tasks") != "pass", True)
 
 print("\nTD6 ★ 被测源码在模型可达范围内（换了档案也要够得着）")
+
+def _src_available(tid: str) -> bool:
+    """这个档案的被测源码在不在本机。
+
+    starved-* 的 source_root 指向【另一个仓库】Starved_Power_Data_Logger，
+    干净的 CI runner 上不存在。源码不在，sketch_dir 建不起来，
+    「可达」这件事就无从谈起 —— 那是环境不具备，不是代码坏了。
+    selftest 的源码在本仓库里，永远可用。
+    """
+    import os as _o
+    sr = getattr(_t.TARGETS.get(tid), "source_root", "") or ""
+    return (not sr) or _o.path.isdir(sr)
+
 for tid, f in FACTS.items():
+    if not _src_available(tid):
+        fakes.skipped(f"{tid}: 诊断/修复节点读得到被测源码",
+                      f"被测源码不在本机（source_root 指向另一个仓库）")
+        continue
     check(f"{tid}: 诊断节点读得到被测源码", f.get("diagnose_reaches_src"), True)
     check(f"{tid}: 修复节点读得到被测源码", f.get("fixer_reaches_src"), True)
 
