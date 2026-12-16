@@ -1,0 +1,55 @@
+# 每次推送到 main、每个 PR：装依赖 → 跑 tests/run_all.py 的默认层。
+#
+# 【跑的命令和本地逐字一样】不另立一套 CI 专用入口 —— 否则「CI 绿但本地红」
+# 或反过来，会变成一个新的排查面，而这个项目已经栽过太多次
+# 「断言验的不是真正要保证的那件事」。
+#
+# 【覆盖什么】默认层 31 个文件 1587 条断言：图的路由与条件边、判定、
+# 语料契约、soak spec 校验、成本记账、RAG 的纯逻辑部分。
+# run_all.py 的 docstring 写明这一层「无硬件、无网络、无模型」，
+# 所以这里不需要任何 secret。
+#
+# 【不覆盖什么】——这几条 CI 拦不住，别以为绿了就万事大吉：
+#   · live_*.py          要真板子 + 鉴权，在 --live 层，CI 不碰
+#   · 真实闭环跑通        要板子、模型、花钱
+#   · 跨仓库字符串契约     固件在 Starved_Power_Data_Logger 那个仓库，
+#                         这边的测试喂的是夹具。2026-12-12 一次漂了三族
+#                         才被发现，CI 加上也防不住。
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  default-layer:
+    name: 默认层测试
+    runs-on: ubuntu-latest
+    # requirements.txt 里有 sentence-transformers（拖 torch，几百 MB）。
+    # 首次约 3~5 分钟，pip 缓存命中后 1~2 分钟。15 分钟是给缓存未命中留的余量。
+    timeout-minutes: 15
+    steps:
+      # action 固定到提交 SHA（注释为对应版本），和 portfolio-monitor 一致
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
+        with:
+          python-version: '3.12'    # 和本地 .venv 一致（3.12.13）
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: 装依赖
+        run: pip install -r requirements.txt
+
+      - name: 默认层测试
+        run: python tests/run_all.py
