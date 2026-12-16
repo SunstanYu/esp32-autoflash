@@ -12,6 +12,21 @@ pypdf>=6.0                # 解析 ESP32-S3 TRM / datasheet
 sentence-transformers>=5  # 本地 embedding，不依赖 API key
 chromadb>=1.5             # 向量库（当前用内存+npy 缓存，保留依赖便于切换）
 
+# ★ 2026-12-15 补上这两个【直接用到却没声明】的。
+# 和下面 pyyaml 那条是同一个坑，只是晚发现了：它们在现有 venv 里只是
+# chromadb / esptool 的【传递依赖】，重建 venv 时在不在纯属运气。
+#
+# 实测：用一个只装上面那几行的干净 venv 跑 tests/run_all.py，
+#   缺 numpy        → test_rag / test_snippet_contract / test_multi_query_contract 红
+#   缺 esp-coredump → test_coredump 红
+#
+# esp-coredump 尤其要命，因为它是【静默】的 —— coredump.py 优雅降级：
+#   装了：  {'有现场': False, '说明': '找不到 .elf：/nonexistent.elf'}
+#   没装：  {'有现场': False, '说明': 'esp-coredump 未安装（pip install esp-coredump）'}
+# 换台机器重建 venv，取证模块会一声不响地丢掉崩溃现场，闭环照跑不误。
+numpy>=1.26               # docs_rag.py 的混合打分（函数内 import，容易漏看）
+esp-coredump>=1.9         # coredump.py 解析崩溃现场
+
 # soak_spec 读意图文件要用。
 # ★ 它之前【只是 chromadb / huggingface_hub 的传递依赖】——
 # 重建 venv 时它在不在纯属运气。README 里记过同型坑：
