@@ -123,6 +123,13 @@ def main() -> int:
             continue
         flag = "✅" if rc == 0 else "❌"
         print(f"{flag} {p.name:26s} {n:4d} 条  {dt:5.1f}s")
+        # 【通过的文件也要回显它内部的跳过】单条跳过（fakes.skipped）出现在
+        # 子进程 stdout 里，而下面只在【失败】时才回显 —— 不补这几行，
+        # 「这个文件里有两条没跑」在日志上完全看不见，只能靠对比断言数发现。
+        # 实测：test_target_switch 本地 53 条、CI 51 条，差的就是这两条。
+        for line in out.splitlines():
+            if "⏭" in line:
+                print(f"     {line.strip()}")
         if rc != 0:
             bad.append(p.name)
             for line in out.splitlines():
