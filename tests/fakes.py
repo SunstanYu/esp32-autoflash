@@ -51,6 +51,34 @@ def check(name, got, want):
 chk = check          # test_memory / test_bootinfo 那几个文件用的名字
 
 
+# ── 环境不具备时的跳过 ──────────────────────────────────────────
+#
+# 【为什么需要这个】有几个测试依赖【本机资产】，在干净的 CI runner 上
+# 不可能存在，但在本机必须跑：
+#     docs_cache/chunks.json   44MB 嵌入缓存，从 ESP32 PDF 生成
+#     addr2line                xtensa 工具链的一部分，随 arduino-cli 装
+#     隔壁仓库的固件源码         Starved_Power_Data_Logger
+#
+# 【判据】缺的是【环境】还是【代码】。缺环境 → 跳过并说清缺什么；
+# 缺代码 → 照常红。两者混为一谈，CI 就只能在「永远红」和
+# 「删掉测试」之间二选一。
+#
+# 【为什么用 ⏭ 不用 ✅】run_all.py 的断言计数器是 re.compile(r"[✅❌]")，
+# 跳过行不该被算成「通过了一条」—— 绿色必须说实话。
+SKIP_EXIT = 77       # run_all.py 认这个退出码为「跳过」，不是失败
+
+
+def skip_file(reason: str):
+    """整个文件都依赖这项资产：打印原因并以 SKIP_EXIT 退出。"""
+    print(f"⏭ 跳过：{reason}")
+    sys.exit(SKIP_EXIT)
+
+
+def skipped(name: str, reason: str):
+    """只有这一条依赖：文件照常跑完，这条记为跳过，不计入断言数。"""
+    print(f"  ⏭ {name}  跳过：{reason}")
+
+
 def section(title):
     print(f"\n{title}")
 

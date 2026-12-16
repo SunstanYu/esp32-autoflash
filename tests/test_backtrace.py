@@ -28,6 +28,14 @@ check("没有 Backtrace 时返回空", backtrace.extract_addresses("BOOT_OK\nali
 check("空输入不炸", backtrace.extract_addresses(""), [])
 
 print("② 工具链发现")
+# 整个文件都要真的调 addr2line 解地址。它是 xtensa 工具链的一部分
+# （随 arduino-cli 的 esp32 核心装，约 1GB），干净 runner 上没有。
+if backtrace.find_addr2line() is None:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import fakes
+    fakes.skip_file("找不到 xtensa 工具链的 addr2line"
+                    "（随 arduino-cli 的 esp32 核心装，约 1GB）")
+
 tool = backtrace.find_addr2line()
 check("能找到 addr2line", tool is not None and "addr2line" in (tool or ""), True)
 elf = backtrace.find_elf()

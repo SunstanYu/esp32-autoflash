@@ -9,7 +9,12 @@ build/
 runs/
 venv/
 eval/results/
-docs_cache/
+# 写成 docs_cache/* 而不是 docs_cache/ —— git 的规则是「父目录被排除时
+# 无法再 re-include 其中的文件」，写成目录形式下面那条负向规则就不生效。
+docs_cache/*
+# 44KB 词表，test_deglue 的判据依赖它（真实语料统计，换不得玩具数据）。
+# 同目录另外那几百 MB 的 chunks/vecs 仍然不入库。
+!docs_cache/vocab.json
 graph.py.bak-workflow
 
 # 看板产物：322KB，每次重新生成都会全量变化，进历史只会膨胀仓库。
